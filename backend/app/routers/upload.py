@@ -1,10 +1,12 @@
 import asyncio
+from typing import Optional
 from fastapi import APIRouter, UploadFile, File, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from app.utils.file_extractor import FileExtractor
 from app.utils.ai_summarizer import AISummarizer
 from app.utils.word_generator import WordGenerator
+from app.utils.config_manager import ConfigManager, get_config_manager
 import os
 import shutil
 import io
@@ -12,18 +14,20 @@ import urllib.parse
 
 router = APIRouter()
 
-# 全局单例 —— 避免每次请求重复初始化
+# 全局单例
 _summarizer: AISummarizer | None = None
 
 
 def get_summarizer() -> AISummarizer:
     global _summarizer
     if _summarizer is None:
-        _summarizer = AISummarizer()
+        _summarizer = AISummarizer(get_config_manager())
     return _summarizer
+
 
 class SummarizeRequest(BaseModel):
     text: str
+    provider_id: Optional[str] = None  # 不传则使用当前活跃的 AI
 
 class GenerateDocxRequest(BaseModel):
     summary_data: dict
@@ -60,7 +64,9 @@ async def summarize_text(request: SummarizeRequest):
     summarizer = get_summarizer()
     try:
         # 在线程池中执行同步 AI 调用，避免阻塞事件循环
-        summary = await asyncio.to_thread(summarizer.summarize_text, request.text)
+        summary = await asyncio.to_thread(
+            summarizer.summarize_text, request.text, request.provider_id
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"总结失败: {str(e)}")
 

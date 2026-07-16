@@ -1,42 +1,64 @@
-import os
-import re
+"""AI 摘要生成器 —— 支持多 AI 提供商动态切换"""
+
 import json
+import re
 import time
-from typing import Dict, Any, Optional
-from pathlib import Path
-from dotenv import load_dotenv
+from typing import Any, Optional
+
 from openai import OpenAI
 
-# 从 backend/.env 加载配置（显式指定路径，避免工作目录问题）
-_ENV_PATH = Path(__file__).resolve().parents[2] / ".env"
-load_dotenv(_ENV_PATH)
+from app.utils.config_manager import ConfigManager
 
-# 最大重试次数
+
 MAX_RETRIES = 3
-# 重试间隔（秒）
 RETRY_DELAY = 2
 
 
 class AISummarizer:
-    """AI 摘要生成器 —— 对接 DeepSeek API"""
+    """AI 摘要生成器，支持运行时切换提供商"""
 
-    def __init__(self):
-        api_key = os.getenv("DEEPSEEK_API_KEY")
-        if not api_key:
-            raise ValueError(
-                "DeepSeek API Key 未配置。请在 backend/.env 中设置 DEEPSEEK_API_KEY。"
+    def __init__(self, config_manager: ConfigManager):
+        self._config = config_manager
+        self._clients: dict[str, tuple[OpenAI, str]] = {}
+
+    def _get_client(self, provider_id: str) -> tuple[OpenAI, str]:
+        """获取或缓存 (OpenAI 客户端, 模型名)"""
+        if provider_id not in self._clients:
+            provider = self._config.get_provider(provider_id, mask=False)
+            if not provider:
+                raise ValueError(f"AI 提供商 '{provider_id}' 未找到")
+            self._clients[provider_id] = (
+                OpenAI(
+                    api_key=provider["api_key"],
+                    base_url=provider["base_url"],
+                ),
+                provider["model"],
             )
+        return self._clients[provider_id]
 
-        self.base_url = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
-        self.model = os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
+    def invalidate_cache(self, provider_id: str) -> None:
+        """提供商变更后清理对应缓存"""
+        self._clients.pop(provider_id, None)
 
-        self.client = OpenAI(
-            api_key=api_key,
-            base_url=self.base_url,
-        )
+    # ── 公共入口 ────────────────────────────────────────
 
-    def summarize_text(self, text: str) -> Dict[str, Any]:
-        """使用 DeepSeek 生成文本总结"""
+    def summarize_text(
+        self, text: str, provider_id: Optional[str] = None
+    ) -> dict[str, Any]:
+        """使用指定 AI 提供商生成文本总结"""
+        # 解析提供商
+        if provider_id is None:
+            provider_id = self._config.get_active_provider_id()
+        if provider_id is None:
+            return {
+                "summary": "未配置 AI 提供商。请在设置中添加至少一个 AI 配置。",
+                "knowledge_points": "",
+                "highlights": [],
+                "pitfalls": [],
+            }
+
+        client, model = self._get_client(provider_id)
+
         if not text or len(text.strip()) < 20:
             return {
                 "summary": "文本内容过短，无法生成有效总结。请提供更详细的内容。",
@@ -45,25 +67,25 @@ class AISummarizer:
                 "pitfalls": [],
             }
 
-        max_chunk_length = 3000  # 字符
-        if len(text) > max_chunk_length:
-            return self._summarize_long_text(text, max_chunk_length)
+        if len(text) > 3000:
+            return self._summarize_long_text(text, 3000, client, model)
 
-        return self._summarize_chunk(text)
+        return self._summarize_chunk(text, client, model)
 
-    def _summarize_long_text(self, text: str, max_chunk_length: int) -> Dict[str, Any]:
-        """对长文本分块总结后合并"""
+    # ── 长文本分块 ──────────────────────────────────────
+
+    def _summarize_long_text(
+        self, text: str, max_chunk: int, client: OpenAI, model: str
+    ) -> dict[str, Any]:
         chunks = [
-            text[i : i + max_chunk_length]
-            for i in range(0, len(text), max_chunk_length)
+            text[i : i + max_chunk] for i in range(0, len(text), max_chunk)
         ]
-
         chunk_summaries = []
         for index, chunk in enumerate(chunks, start=1):
-            chunk_summary = self._summarize_chunk(chunk, chunk_id=index)
-            chunk_summaries.append(chunk_summary)
+            chunk_summaries.append(
+                self._summarize_chunk(chunk, client, model, chunk_id=index)
+            )
 
-        # 拼接各段摘要
         parts = []
         for index, cs in enumerate(chunk_summaries, start=1):
             parts.append(
@@ -74,22 +96,26 @@ class AISummarizer:
                 f"pitfalls:\n{json.dumps(cs['pitfalls'], ensure_ascii=False)}"
             )
 
-        combined_text = "\n\n".join(parts)
+        combined = "\n\n".join(parts)
         return self._summarize_chunk(
-            f"以下是多个文本块的总结结果，请按原文出现顺序将这些内容综合成一个最终总结。"
+            f"以下是多个文本块的总结结果，请按原文出现顺序综合成一个最终总结。"
             f"注意：summary 部分要高度概括全文，knowledge_points 部分要按知识点结构化整理，"
-            f"highlights 和 pitfalls 保留要点，公式和代码片段请自然融入 knowledge_points、"
-            f"highlights 或 pitfalls 中，不要单独输出 code_blocks 或 formulas 字段。\n\n{combined_text}",
+            f"highlights 和 pitfalls 保留要点，公式和代码片段请自然融入对应知识点中。\n\n{combined}",
+            client,
+            model,
             chunk_id="汇总",
         )
 
+    # ── 单块 API 调用 ────────────────────────────────────
+
     def _summarize_chunk(
-        self, text: str, chunk_id: Optional[Any] = None
-    ) -> Dict[str, Any]:
-        """对单个文本块调用 DeepSeek API 生成总结"""
-        prefix = (
-            f"这是文档的第 {chunk_id} 部分。\n" if chunk_id is not None else ""
-        )
+        self,
+        text: str,
+        client: OpenAI,
+        model: str,
+        chunk_id: Optional[Any] = None,
+    ) -> dict[str, Any]:
+        prefix = f"这是文档的第 {chunk_id} 部分。\n" if chunk_id is not None else ""
 
         system_prompt = (
             "你是一个专业的文档总结助手。请对用户提供的文本进行结构化总结，"
@@ -105,8 +131,7 @@ class AISummarizer:
    以及常见陷阱或注意事项。公式与代码块请自然嵌入对应知识点内，不要作为独立章节输出。
 3. highlights 列出 3-5 个关键要点（字符串数组）。
 4. pitfalls 列出 2-3 个容易混淆的地方（字符串数组）。
-5. 如果输入文本中存在 Markdown 公式或代码，请在输出中保持这些 Markdown 格式，
-   不要将它们转换为纯文本。
+5. 如果输入文本中存在 Markdown 公式或代码，请在输出中保持这些 Markdown 格式。
 
 文本内容：
 {text}
@@ -115,8 +140,8 @@ class AISummarizer:
 
         for attempt in range(1, MAX_RETRIES + 1):
             try:
-                response = self.client.chat.completions.create(
-                    model=self.model,
+                response = client.chat.completions.create(
+                    model=model,
                     messages=[
                         {"role": "system", "content": system_prompt},
                         {"role": "user", "content": user_prompt},
@@ -124,19 +149,15 @@ class AISummarizer:
                     max_tokens=8000,
                     temperature=0.2,
                 )
-
                 content = response.choices[0].message.content
                 parsed = self._parse_json_response(content)
-                # 兼容旧字段名 outline → knowledge_points
                 if not parsed.get("knowledge_points"):
                     parsed["knowledge_points"] = parsed.get("outline", "")
                 return parsed
-
             except Exception as e:
                 if attempt < MAX_RETRIES:
                     time.sleep(RETRY_DELAY * attempt)
                     continue
-                # 重试耗尽，返回错误信息
                 return {
                     "summary": f"文本总结失败（已重试 {MAX_RETRIES} 次）: {str(e)}",
                     "knowledge_points": "",
@@ -144,7 +165,6 @@ class AISummarizer:
                     "pitfalls": [],
                 }
 
-        # 不应到达这里
         return {
             "summary": "文本总结失败：未知错误",
             "knowledge_points": "",
@@ -152,17 +172,16 @@ class AISummarizer:
             "pitfalls": [],
         }
 
-    def _parse_json_response(self, content: str) -> Dict[str, Any]:
-        """解析 API 返回的 JSON 内容"""
+    # ── JSON 解析 ───────────────────────────────────────
+
+    def _parse_json_response(self, content: str) -> dict[str, Any]:
         try:
-            # 尝试直接解析
             data = json.loads(content)
         except json.JSONDecodeError:
-            # 尝试用正则提取 JSON 块
             match = re.search(r"\{.*\}", content, re.S)
             if not match:
                 return {
-                    "summary": f"JSON 解析失败：未找到有效 JSON。原始响应: {content[:500]}...",
+                    "summary": f"JSON 解析失败：未找到有效 JSON。原始: {content[:500]}...",
                     "knowledge_points": "",
                     "highlights": [],
                     "pitfalls": [],
@@ -171,7 +190,7 @@ class AISummarizer:
                 data = json.loads(match.group(0))
             except json.JSONDecodeError as e:
                 return {
-                    "summary": f"JSON 解析失败: {str(e)}。原始响应: {content[:500]}...",
+                    "summary": f"JSON 解析失败: {e}。原始: {content[:500]}...",
                     "knowledge_points": "",
                     "highlights": [],
                     "pitfalls": [],
@@ -179,9 +198,7 @@ class AISummarizer:
 
         return {
             "summary": data.get("summary", ""),
-            "knowledge_points": data.get(
-                "knowledge_points", data.get("outline", "")
-            ),
+            "knowledge_points": data.get("knowledge_points", data.get("outline", "")),
             "highlights": data.get("highlights", []),
             "pitfalls": data.get("pitfalls", []),
         }

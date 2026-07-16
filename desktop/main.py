@@ -20,8 +20,13 @@ class AINoteAssistant:
         self.generated_file_path = None
         self.summary_data = None
 
+        # AI 提供商数据
+        self._provider_ids: list[str] = []
+        self._provider_labels: list[str] = []
+
         self._configure_window()
         self.create_widgets()
+        self.refresh_providers()
 
     def _configure_window(self):
         self.root.configure(bg="#f4f6fb")
@@ -112,6 +117,34 @@ class AINoteAssistant:
         ttk.Button(right, text="上传并处理", style="Accent.TButton", command=self.upload_and_process).pack(side=tk.LEFT, padx=6)
         self.save_file_button = ttk.Button(right, text="保存生成文档", style="Ghost.TButton", command=self.save_docx_file, state=tk.DISABLED)
         self.save_file_button.pack(side=tk.LEFT, padx=6)
+
+        # ── AI 选择行 ──
+        ai_row = tk.Frame(parent, bg="#ffffff")
+        ai_row.pack(fill=tk.X, padx=18, pady=(0, 16))
+
+        ai_left = tk.Frame(ai_row, bg="#ffffff")
+        ai_left.pack(side=tk.LEFT)
+        tk.Label(
+            ai_left, text="AI 模型",
+            font=("Microsoft YaHei UI", 11, "bold"),
+            bg="#ffffff", fg="#1f2a44"
+        ).pack(side=tk.LEFT)
+
+        self.ai_var = tk.StringVar()
+        self.ai_selector = ttk.Combobox(
+            ai_left, textvariable=self.ai_var,
+            state="readonly", width=28,
+            font=("Microsoft YaHei UI", 10)
+        )
+        self.ai_selector.pack(side=tk.LEFT, padx=(12, 0))
+
+        ai_right = tk.Frame(ai_row, bg="#ffffff")
+        ai_right.pack(side=tk.RIGHT)
+        ttk.Button(
+            ai_right, text="管理 AI 配置",
+            style="Ghost.TButton",
+            command=self.open_settings
+        ).pack(side=tk.LEFT)
 
     def _build_content_section(self, parent):
         self.tab_control = ttk.Notebook(parent)
@@ -211,7 +244,15 @@ class AINoteAssistant:
             self.tab_control.select(self.text_tab)
 
             self.set_status("正在生成 AI 总结...")
-            summary_response = requests.post(f"{self.api_base}/summarize", json={"text": text})
+            provider_id = None
+            if self._provider_ids:
+                idx = self.ai_selector.current()
+                if 0 <= idx < len(self._provider_ids):
+                    provider_id = self._provider_ids[idx]
+            summary_response = requests.post(
+                f"{self.api_base}/summarize",
+                json={"text": text, "provider_id": provider_id}
+            )
             if summary_response.status_code >= 400:
                 try:
                     detail = summary_response.json().get("detail", summary_response.text)
@@ -235,6 +276,56 @@ class AINoteAssistant:
         except Exception as exc:
             messagebox.showerror("错误", f"未知错误: {exc}")
             self.set_status("处理失败。")
+
+    # ── AI 提供商管理 ──────────────────────────────────
+
+    def refresh_providers(self):
+        """从后端加载提供商列表并更新下拉框"""
+        try:
+            resp = requests.get(f"{self.api_base}/providers", timeout=5)
+            if resp.status_code >= 400:
+                self._set_no_providers()
+                return
+            providers = resp.json()
+            status_resp = requests.get(f"{self.api_base}/config/status", timeout=5)
+            status = status_resp.json() if status_resp.status_code < 400 else {}
+        except Exception:
+            self._set_no_providers()
+            return
+
+        self._provider_ids = [p["id"] for p in providers]
+        self._provider_labels = [
+            f"{p['name']} ({p['model']})" for p in providers
+        ]
+
+        if not providers:
+            self._set_no_providers()
+            return
+
+        self.ai_selector["values"] = self._provider_labels
+        self.ai_selector["state"] = "readonly"
+
+        # 选中当前活跃的
+        active_id = status.get("active_provider_id")
+        if active_id and active_id in self._provider_ids:
+            idx = self._provider_ids.index(active_id)
+            self.ai_selector.current(idx)
+        else:
+            self.ai_selector.current(0)
+
+    def _set_no_providers(self):
+        """无提供商时的下拉框状态"""
+        self._provider_ids = []
+        self._provider_labels = []
+        self.ai_selector["values"] = ["暂无 AI 提供商"]
+        self.ai_selector.current(0)
+        self.ai_selector["state"] = "disabled"
+
+    def open_settings(self):
+        """打开 AI 管理窗口"""
+        SettingsWindow(self.root, refresh_callback=self.refresh_providers)
+
+    # ── 原有方法 ────────────────────────────────────────
 
     def format_summary(self, summary_data):
         if isinstance(summary_data, dict):
@@ -295,6 +386,280 @@ class AINoteAssistant:
             messagebox.showerror("错误", f"未知错误: {exc}")
             self.set_status("文档保存失败。")
 
+
+
+# ═══════════════════════════════════════════════════════════
+# SettingsWindow —— AI 配置管理窗口
+# ═══════════════════════════════════════════════════════════
+
+class SettingsWindow:
+    """AI 提供商管理窗口"""
+
+    def __init__(self, parent, refresh_callback=None):
+        self._parent = parent
+        self._refresh_callback = refresh_callback
+        self._api_base = os.getenv("AI_NOTE_API_BASE", "http://localhost:8000/api")
+        self._build()
+        self._load()
+
+    def _build(self):
+        self._win = tk.Toplevel(self._parent)
+        self._win.title("AI 提供商设置")
+        self._win.geometry("680x460")
+        self._win.minsize(560, 360)
+        self._win.configure(bg="#f4f6fb")
+        self._win.transient(self._parent)
+        self._win.grab_set()
+
+        # 标题栏
+        header = tk.Frame(self._win, bg="#1f2a44", height=60)
+        header.pack(fill=tk.X)
+        header.pack_propagate(False)
+        tk.Label(
+            header, text="AI 提供商设置",
+            font=("Microsoft YaHei UI", 16, "bold"),
+            bg="#1f2a44", fg="#ffffff"
+        ).pack(side=tk.LEFT, padx=20, pady=16)
+
+        # 列表卡片
+        card = tk.Frame(self._win, bg="#ffffff", highlightthickness=1, highlightbackground="#d9e2f0")
+        card.pack(fill=tk.BOTH, expand=True, padx=16, pady=14)
+
+        # Treeview
+        columns = ("名称", "模型", "状态")
+        self._tree = ttk.Treeview(card, columns=columns, show="headings", height=8)
+        for col in columns:
+            self._tree.heading(col, text=col)
+        self._tree.column("名称", width=140)
+        self._tree.column("模型", width=180)
+        self._tree.column("状态", width=100)
+        self._tree.pack(fill=tk.BOTH, expand=True, padx=12, pady=(12, 6))
+
+        # 样式
+        style = ttk.Style()
+        style.configure("Treeview", background="#ffffff", fieldbackground="#ffffff", rowheight=30)
+        style.configure("Treeview.Heading", background="#eaf0fb", font=("Microsoft YaHei UI", 10, "bold"))
+
+        # 按钮区
+        btn_frame = tk.Frame(card, bg="#ffffff")
+        btn_frame.pack(fill=tk.X, padx=12, pady=(6, 14))
+
+        ttk.Button(btn_frame, text="设为活跃", style="Ghost.TButton", command=self._activate).pack(side=tk.LEFT, padx=4)
+        ttk.Button(btn_frame, text="编辑", style="Ghost.TButton", command=self._edit).pack(side=tk.LEFT, padx=4)
+        ttk.Button(btn_frame, text="删除", style="Ghost.TButton", command=self._delete).pack(side=tk.LEFT, padx=4)
+        ttk.Button(btn_frame, text="添加", style="Accent.TButton", command=self._add).pack(side=tk.RIGHT, padx=4)
+
+    # ── 数据 ────────────────────────────────────────────
+
+    def _load(self):
+        try:
+            resp = requests.get(f"{self._api_base}/providers", timeout=5)
+            if resp.status_code < 400:
+                providers = resp.json()
+                status_resp = requests.get(f"{self._api_base}/config/status", timeout=5)
+                active_id = status_resp.json().get("active_provider_id") if status_resp.status_code < 400 else None
+            else:
+                providers, active_id = [], None
+        except Exception:
+            providers, active_id = [], None
+
+        self._tree.delete(*self._tree.get_children())
+        for p in providers:
+            status = "当前使用" if p["id"] == active_id else ""
+            self._tree.insert("", tk.END, iid=p["id"], values=(p["name"], p["model"], status))
+
+    def _selected_id(self):
+        sel = self._tree.selection()
+        return sel[0] if sel else None
+
+    # ── 动作 ────────────────────────────────────────────
+
+    def _add(self):
+        ProviderDialog(self._win, mode="add", on_save=lambda: self._load())
+
+    def _edit(self):
+        pid = self._selected_id()
+        if not pid:
+            messagebox.showwarning("提示", "请先选择一个提供商")
+            return
+        values = self._tree.item(pid, "values")
+        ProviderDialog(
+            self._win, mode="edit", provider_id=pid,
+            initial={"name": values[0], "model": values[1]},
+            on_save=lambda: self._load()
+        )
+
+    def _delete(self):
+        pid = self._selected_id()
+        if not pid:
+            messagebox.showwarning("提示", "请先选择一个提供商")
+            return
+        name = self._tree.item(pid, "values")[0]
+        if not messagebox.askyesno("确认删除", f"确定要删除 AI 提供商「{name}」吗？"):
+            return
+        try:
+            resp = requests.delete(f"{self._api_base}/providers/{pid}", timeout=5)
+            if resp.status_code >= 400:
+                detail = resp.json().get("detail", resp.text)
+                raise requests.exceptions.RequestException(detail)
+            self._load()
+            if self._refresh_callback:
+                self._refresh_callback()
+        except Exception as e:
+            messagebox.showerror("错误", f"删除失败: {e}")
+
+    def _activate(self):
+        pid = self._selected_id()
+        if not pid:
+            messagebox.showwarning("提示", "请先选择一个提供商")
+            return
+        try:
+            resp = requests.put(f"{self._api_base}/providers/{pid}/activate", timeout=5)
+            if resp.status_code >= 400:
+                detail = resp.json().get("detail", resp.text)
+                raise requests.exceptions.RequestException(detail)
+            self._load()
+            if self._refresh_callback:
+                self._refresh_callback()
+        except Exception as e:
+            messagebox.showerror("错误", f"设置失败: {e}")
+
+
+# ═══════════════════════════════════════════════════════════
+# ProviderDialog —— 添加/编辑 AI 提供商弹窗
+# ═══════════════════════════════════════════════════════════
+
+class ProviderDialog:
+    """添加或编辑 AI 提供商的弹窗"""
+
+    def __init__(self, parent, mode="add", provider_id=None, initial=None, on_save=None):
+        self._parent = parent
+        self._mode = mode
+        self._provider_id = provider_id
+        self._initial = initial or {}
+        self._on_save = on_save
+        self._api_base = os.getenv("AI_NOTE_API_BASE", "http://localhost:8000/api")
+        self._build()
+
+    def _build(self):
+        self._win = tk.Toplevel(self._parent)
+        title = "添加 AI 提供商" if self._mode == "add" else "编辑 AI 提供商"
+        self._win.title(title)
+        self._win.geometry("440x340")
+        self._win.resizable(False, False)
+        self._win.configure(bg="#f4f6fb")
+        self._win.transient(self._parent)
+        self._win.grab_set()
+
+        # 标题
+        header = tk.Frame(self._win, bg="#1f2a44", height=50)
+        header.pack(fill=tk.X)
+        header.pack_propagate(False)
+        tk.Label(
+            header, text=title,
+            font=("Microsoft YaHei UI", 13, "bold"),
+            bg="#1f2a44", fg="#ffffff"
+        ).pack(side=tk.LEFT, padx=18, pady=12)
+
+        # 表单
+        card = tk.Frame(self._win, bg="#ffffff", highlightthickness=1, highlightbackground="#d9e2f0")
+        card.pack(fill=tk.BOTH, expand=True, padx=16, pady=14)
+
+        fields = [
+            ("名称", "name", ""),
+            ("API Key", "api_key", "*"),
+            ("Base URL", "base_url", ""),
+            ("模型", "model", ""),
+        ]
+        self._entries = {}
+
+        for idx, (label, key, show) in enumerate(fields):
+            tk.Label(
+                card, text=label,
+                font=("Microsoft YaHei UI", 10, "bold"),
+                bg="#ffffff", fg="#1f2a44"
+            ).pack(anchor="w", padx=16, pady=(14 if idx == 0 else 8, 2))
+
+            show_char = show if show else ""
+            entry = tk.Entry(
+                card, font=("Microsoft YaHei UI", 10),
+                show=show_char if show_char else "",
+                relief=tk.SOLID, borderwidth=1
+            )
+            entry.pack(fill=tk.X, padx=16, ipady=4)
+
+            # 预填（编辑模式）
+            if self._mode == "edit" and key in self._initial and key != "api_key":
+                entry.insert(0, self._initial[key])
+            # 编辑模式下 API Key 留空，显示提示
+            if self._mode == "edit" and key == "api_key":
+                entry.insert(0, "留空则保持不变")
+                entry.config(fg="#999999")
+                entry.bind("<FocusIn>", lambda e, ent=entry: self._clear_placeholder(ent))
+
+            if key == "base_url" and not entry.get():
+                entry.insert(0, "https://api.deepseek.com")
+            if key == "model" and not entry.get():
+                entry.insert(0, "deepseek-chat")
+
+            self._entries[key] = entry
+
+        # 保存按钮
+        ttk.Button(
+            card, text="保存", style="Accent.TButton",
+            command=self._save
+        ).pack(pady=(18, 14))
+
+    def _clear_placeholder(self, entry):
+        if entry.get() == "留空则保持不变":
+            entry.delete(0, tk.END)
+            entry.config(fg="#1d2433", show="*")
+
+    def _save(self):
+        name = self._entries["name"].get().strip()
+        api_key = self._entries["api_key"].get().strip()
+        base_url = self._entries["base_url"].get().strip()
+        model = self._entries["model"].get().strip()
+
+        if not name:
+            messagebox.showwarning("验证", "名称不能为空")
+            return
+        if self._mode == "add" and not api_key:
+            messagebox.showwarning("验证", "API Key 不能为空")
+            return
+
+        # 编辑模式下，如果 key 是占位符则不传
+        if self._mode == "edit" and api_key in ("", "留空则保持不变"):
+            api_key = None
+
+        try:
+            if self._mode == "add":
+                resp = requests.post(
+                    f"{self._api_base}/providers",
+                    json={"name": name, "api_key": api_key, "base_url": base_url, "model": model},
+                    timeout=5
+                )
+            else:
+                body = {"name": name, "base_url": base_url, "model": model}
+                if api_key is not None:
+                    body["api_key"] = api_key
+                resp = requests.put(
+                    f"{self._api_base}/providers/{self._provider_id}",
+                    json=body, timeout=5
+                )
+
+            if resp.status_code >= 400:
+                detail = resp.json().get("detail", resp.text)
+                raise requests.exceptions.RequestException(detail)
+
+            self._win.destroy()
+            if self._on_save:
+                self._on_save()
+        except Exception as e:
+            messagebox.showerror("错误", f"保存失败: {e}")
+
+
+# ═══════════════════════════════════════════════════════════
 
 if __name__ == "__main__":
     root = tk.Tk()

@@ -1,6 +1,6 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from app.routers import upload, notes
+from app.routers import upload, notes, config
 
 app = FastAPI(title="AI 笔记助手", description="AI 笔记助手后端 API", version="1.0.0")
 
@@ -16,6 +16,7 @@ app.add_middleware(
 # 注册路由
 app.include_router(upload.router, prefix="/api", tags=["文件上传"])
 app.include_router(notes.router, prefix="/api", tags=["笔记管理"])
+app.include_router(config.router, prefix="/api", tags=["AI 配置"])
 
 @app.get("/")
 async def root():
