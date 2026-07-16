@@ -1,13 +1,13 @@
 # AI 笔记助手后端
 
-基于 FastAPI 的 AI 笔记助手后端项目，支持文件上传、文本提取、AI 总结和 Word 文档生成。
+基于 FastAPI 的后端服务，支持文件上传、文本提取、AI 总结和 Word 文档生成。
 
 ## 功能特性
 
-- 文件上传：支持 PPTX、PDF、DOCX、TXT 文件
-- 文本提取：自动解析文件内容
-- AI 总结：使用 OpenAI 生成知识点总结
-- Word 生成：生成带颜色的 Word 文档
+- 文件上传：支持 PPTX、PDF、DOCX、DOC、TXT 及图片文件
+- 文本提取：自动解析文件内容（PDF 支持 OCR）
+- AI 总结：使用 DeepSeek 生成结构化知识点总结
+- Word 生成：生成带颜色标记和公式渲染的 Word 文档
 - 笔记管理：CRUD 操作
 
 ## 安装依赖
@@ -16,23 +16,28 @@
 pip install -r requirements.txt
 ```
 
-## 设置环境变量
+## 配置环境变量
 
-创建 `.env` 文件并设置 OpenAI API 密钥：
+在 `backend/` 目录下创建 `.env` 文件：
 
 ```
-OPENAI_API_KEY=your_api_key_here
+DEEPSEEK_API_KEY=你的密钥
+DEEPSEEK_BASE_URL=https://api.deepseek.com
+DEEPSEEK_MODEL=deepseek-chat
 ```
 
-## 运行应用
+> 密钥获取：前往 [platform.deepseek.com](https://platform.deepseek.com) 注册。
+
+## 启动服务
 
 ```bash
+# 方式一：使用启动脚本（自动切换 venv）
+python run.py
+
+# 方式二：直接启动
 python -m app.main
-```
 
-或
-
-```bash
+# 方式三：开发模式（热重载）
 uvicorn app.main:app --reload
 ```
 
@@ -44,19 +49,20 @@ uvicorn app.main:app --reload
 
 ```
 backend/
-├── app/
-│   ├── main.py          # 应用入口
-│   ├── models.py        # 数据库模型
-│   ├── schemas.py       # Pydantic 模型
-│   ├── crud.py          # CRUD 操作
-│   ├── database.py      # 数据库配置
-│   ├── routers/
-│   │   ├── upload.py    # 上传和处理路由
-│   │   └── notes.py     # 笔记管理路由
-│   └── utils/
-│       ├── file_extractor.py  # 文件文本提取
-│       ├── ai_summarizer.py   # AI 总结
-│       └── word_generator.py  # Word 文档生成
+├── run.py                  # 启动入口
+├── .env                    # API 配置（不纳入版本控制）
 ├── requirements.txt
-└── README.md
+└── app/
+    ├── main.py             # FastAPI 应用入口
+    ├── models.py           # 数据库模型
+    ├── schemas.py          # Pydantic 模型
+    ├── crud.py             # CRUD 操作
+    ├── database.py         # 数据库配置
+    ├── routers/
+    │   ├── upload.py       # 上传 / 总结 / 生成文档
+    │   └── notes.py        # 笔记管理
+    └── utils/
+        ├── file_extractor.py   # 多格式文本提取
+        ├── ai_summarizer.py    # AI 总结（DeepSeek API）
+        └── word_generator.py   # 彩色 Word 文档生成
 ```
