@@ -1,3 +1,4 @@
+import asyncio
 from fastapi import APIRouter, UploadFile, File, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -10,6 +11,16 @@ import io
 import urllib.parse
 
 router = APIRouter()
+
+# 全局单例 —— 避免每次请求重复初始化
+_summarizer: AISummarizer | None = None
+
+
+def get_summarizer() -> AISummarizer:
+    global _summarizer
+    if _summarizer is None:
+        _summarizer = AISummarizer()
+    return _summarizer
 
 class SummarizeRequest(BaseModel):
     text: str
@@ -46,9 +57,10 @@ async def upload_file(file: UploadFile = File(...)):
 @router.post("/summarize")
 async def summarize_text(request: SummarizeRequest):
     """AI 总结文本"""
-    summarizer = AISummarizer()
+    summarizer = get_summarizer()
     try:
-        summary = summarizer.summarize_text(request.text)
+        # 在线程池中执行同步 AI 调用，避免阻塞事件循环
+        summary = await asyncio.to_thread(summarizer.summarize_text, request.text)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"总结失败: {str(e)}")
 
