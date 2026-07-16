@@ -18,8 +18,9 @@ __pycache__/
 # Uploads (user data)
 uploads/
 
-# AI provider config (contains API keys)
+# AI provider config + database (contains user data / API keys)
 backend/configs.json
+*.db
 
 # OS
 .DS_Store

@@ -1,46 +1,49 @@
-from app.models import Note
+"""笔记 CRUD —— 基于 SQLAlchemy + SQLite"""
+
+from typing import Optional
+
+from sqlalchemy.orm import Session
+
+from app import models
 from app.schemas import NoteCreate, NoteUpdate
-from typing import List, Optional
-from datetime import datetime
 
-# 内存存储
-notes_db: List[Note] = []
-note_id_counter = 1
 
-def get_notes(skip: int = 0, limit: int = 100) -> List[Note]:
-    return notes_db[skip:skip + limit]
+def get_notes(db: Session, skip: int = 0, limit: int = 100) -> list[models.Note]:
+    return db.query(models.Note).offset(skip).limit(limit).all()
 
-def get_note(note_id: int) -> Optional[Note]:
-    for note in notes_db:
-        if note.id == note_id:
-            return note
-    return None
 
-def create_note(note: NoteCreate) -> Note:
-    global note_id_counter
-    db_note = Note(
-        id=note_id_counter,
+def get_note(db: Session, note_id: int) -> Optional[models.Note]:
+    return db.query(models.Note).filter(models.Note.id == note_id).first()
+
+
+def create_note(db: Session, note: NoteCreate) -> models.Note:
+    db_note = models.Note(
         title=note.title,
         content=note.content,
         summary=note.summary,
-        created_at=datetime.utcnow(),
-        updated_at=datetime.utcnow()
     )
-    notes_db.append(db_note)
-    note_id_counter += 1
+    db.add(db_note)
+    db.commit()
+    db.refresh(db_note)
     return db_note
 
-def update_note(note_id: int, note: NoteUpdate) -> Optional[Note]:
-    db_note = get_note(note_id)
-    if db_note:
-        update_data = note.dict(exclude_unset=True)
-        for key, value in update_data.items():
-            setattr(db_note, key, value)
-        db_note.updated_at = datetime.utcnow()
+
+def update_note(db: Session, note_id: int, note: NoteUpdate) -> Optional[models.Note]:
+    db_note = get_note(db, note_id)
+    if db_note is None:
+        return None
+    update_data = note.dict(exclude_unset=True)
+    for key, value in update_data.items():
+        setattr(db_note, key, value)
+    db.commit()
+    db.refresh(db_note)
     return db_note
 
-def delete_note(note_id: int) -> Optional[Note]:
-    db_note = get_note(note_id)
-    if db_note:
-        notes_db.remove(db_note)
+
+def delete_note(db: Session, note_id: int) -> Optional[models.Note]:
+    db_note = get_note(db, note_id)
+    if db_note is None:
+        return None
+    db.delete(db_note)
+    db.commit()
     return db_note

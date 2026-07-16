@@ -1,6 +1,10 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from app.database import engine, Base
 from app.routers import upload, notes, config
+
+# 启动时自动建表
+Base.metadata.create_all(bind=engine)
 
 app = FastAPI(title="AI 笔记助手", description="AI 笔记助手后端 API", version="1.0.0")
 
