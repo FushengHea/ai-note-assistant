@@ -1,6 +1,7 @@
 """AI 提供商配置管理器 —— 持久化到 configs.json，支持多模型切换"""
 
 import json
+import logging
 import os
 import threading
 import uuid
@@ -9,6 +10,8 @@ from pathlib import Path
 from typing import Any, Optional
 
 from dotenv import load_dotenv
+
+logger = logging.getLogger(__name__)
 
 # configs.json 位于 backend/ 目录下
 _CONFIG_PATH = Path(__file__).resolve().parents[2] / "configs.json"
@@ -182,6 +185,7 @@ class ConfigManager:
             load_dotenv(env_path)
             api_key = os.getenv("DEEPSEEK_API_KEY")
             if api_key:
+                logger.info("首次启动：从 .env 自动迁移 AI 配置")
                 now = datetime.now(timezone.utc).isoformat()
                 default = {
                     "providers": [
@@ -203,6 +207,7 @@ class ConfigManager:
                 return
 
         # 全新启动：空配置
+        logger.info("全新启动：生成空 AI 配置")
         self._save({"providers": [], "active_provider_id": None})
 
     def _load(self) -> dict[str, Any]:

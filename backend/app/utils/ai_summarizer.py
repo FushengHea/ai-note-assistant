@@ -1,17 +1,22 @@
 """AI 摘要生成器 —— 支持多 AI 提供商动态切换"""
 
+import hashlib
 import json
+import logging
 import re
 import time
+from collections import OrderedDict
 from typing import Any, Optional
 
 from openai import OpenAI
 
 from app.utils.config_manager import ConfigManager
 
+logger = logging.getLogger(__name__)
 
 MAX_RETRIES = 3
 RETRY_DELAY = 2
+MAX_CACHE_SIZE = 100
 
 
 class AISummarizer:
@@ -20,6 +25,7 @@ class AISummarizer:
     def __init__(self, config_manager: ConfigManager):
         self._config = config_manager
         self._clients: dict[str, tuple[OpenAI, str]] = {}
+        self._cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
 
     def _get_client(self, provider_id: str) -> tuple[OpenAI, str]:
         """获取或缓存 (OpenAI 客户端, 模型名)"""
@@ -37,15 +43,33 @@ class AISummarizer:
         return self._clients[provider_id]
 
     def invalidate_cache(self, provider_id: str) -> None:
-        """提供商变更后清理对应缓存"""
+        """提供商变更后清理对应客户端缓存和摘要缓存"""
         self._clients.pop(provider_id, None)
+        # 清理与该提供商相关的摘要缓存
+        keys_to_remove = [
+            k for k in self._cache
+            if k.endswith(f":{provider_id}")
+        ]
+        for k in keys_to_remove:
+            del self._cache[k]
+        if keys_to_remove:
+            logger.info("已清理 %d 条摘要缓存 (provider=%s)", len(keys_to_remove), provider_id)
+
+    # ── 缓存 ────────────────────────────────────────────
+
+    @staticmethod
+    def _cache_key(text: str, provider_id: str) -> str:
+        """生成缓存键"""
+        return hashlib.sha256(
+            (text + ":" + provider_id).encode("utf-8")
+        ).hexdigest()
 
     # ── 公共入口 ────────────────────────────────────────
 
     def summarize_text(
         self, text: str, provider_id: Optional[str] = None
     ) -> dict[str, Any]:
-        """使用指定 AI 提供商生成文本总结"""
+        """使用指定 AI 提供商生成文本总结（带缓存）"""
         # 解析提供商
         if provider_id is None:
             provider_id = self._config.get_active_provider_id()
@@ -57,8 +81,6 @@ class AISummarizer:
                 "pitfalls": [],
             }
 
-        client, model = self._get_client(provider_id)
-
         if not text or len(text.strip()) < 20:
             return {
                 "summary": "文本内容过短，无法生成有效总结。请提供更详细的内容。",
@@ -67,19 +89,62 @@ class AISummarizer:
                 "pitfalls": [],
             }
 
-        if len(text) > 3000:
-            return self._summarize_long_text(text, 3000, client, model)
+        # 检查缓存
+        key = self._cache_key(text, provider_id)
+        if key in self._cache:
+            self._cache.move_to_end(key)
+            logger.info("摘要缓存命中 (provider=%s)", provider_id)
+            return self._cache[key]
 
-        return self._summarize_chunk(text, client, model)
+        client, model = self._get_client(provider_id)
+
+        if len(text) > 3000:
+            result = self._summarize_long_text(text, 3000, client, model)
+        else:
+            result = self._summarize_chunk(text, client, model)
+
+        # 写入缓存（FIFO 淘汰）
+        while len(self._cache) >= MAX_CACHE_SIZE:
+            self._cache.popitem(last=False)
+        self._cache[key] = result
+
+        return result
 
     # ── 长文本分块 ──────────────────────────────────────
+
+    @staticmethod
+    def _split_into_chunks(text: str, max_chunk: int) -> list[str]:
+        """按句子边界分块，避免在句子中间截断"""
+        sentences = re.split(r"(?<=[。！？.!?\n])\s*", text)
+        chunks: list[str] = []
+        current = ""
+        for sent in sentences:
+            if not sent:
+                continue
+            if len(current) + len(sent) <= max_chunk:
+                current += sent
+            else:
+                if current:
+                    chunks.append(current)
+                # 单个句子超过上限，强制按字符切分
+                if len(sent) > max_chunk:
+                    for i in range(0, len(sent), max_chunk):
+                        chunks.append(sent[i:i + max_chunk])
+                    current = ""
+                else:
+                    current = sent
+        if current:
+            chunks.append(current)
+        return chunks
 
     def _summarize_long_text(
         self, text: str, max_chunk: int, client: OpenAI, model: str
     ) -> dict[str, Any]:
-        chunks = [
-            text[i : i + max_chunk] for i in range(0, len(text), max_chunk)
-        ]
+        chunks = self._split_into_chunks(text, max_chunk)
+        logger.info(
+            "长文本分块: 总长度=%d, 分块数=%d, 每块上限=%d",
+            len(text), len(chunks), max_chunk
+        )
         chunk_summaries = []
         for index, chunk in enumerate(chunks, start=1):
             chunk_summaries.append(
@@ -158,6 +223,10 @@ class AISummarizer:
                 if attempt < MAX_RETRIES:
                     time.sleep(RETRY_DELAY * attempt)
                     continue
+                logger.error(
+                    "AI 总结失败（已重试 %d 次, model=%s）: %s",
+                    MAX_RETRIES, model, str(e)
+                )
                 return {
                     "summary": f"文本总结失败（已重试 {MAX_RETRIES} 次）: {str(e)}",
                     "knowledge_points": "",
@@ -165,6 +234,7 @@ class AISummarizer:
                     "pitfalls": [],
                 }
 
+        logger.error("AI 总结失败：未知错误（不应到达此处）")
         return {
             "summary": "文本总结失败：未知错误",
             "knowledge_points": "",

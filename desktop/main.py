@@ -1,4 +1,6 @@
+﻿import json
 import os
+import threading
 import webbrowser
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -23,6 +25,13 @@ class AINoteAssistant:
         # AI 提供商数据
         self._provider_ids: list[str] = []
         self._provider_labels: list[str] = []
+
+        # 异步处理状态
+        self._thread_error: str | None = None
+        self._process_thread: threading.Thread | None = None
+
+        # 笔记数据缓存
+        self._notes_data: list[dict] = []
 
         self._configure_window()
         self.create_widgets()
@@ -91,6 +100,11 @@ class AINoteAssistant:
 
         self._build_content_section(content_card)
 
+        # 进度条（处理中显示）
+        self.progress = ttk.Progressbar(
+            self.root, mode="indeterminate", length=200
+        )
+
         self.status_var = tk.StringVar(value="就绪。请选择文件并开始处理。")
         status = ttk.Label(self.root, textvariable=self.status_var, style="Status.TLabel", anchor="w")
         status.pack(fill=tk.X, side=tk.BOTTOM)
@@ -152,9 +166,12 @@ class AINoteAssistant:
 
         self.text_tab = tk.Frame(self.tab_control, bg="#ffffff")
         self.summary_tab = tk.Frame(self.tab_control, bg="#ffffff")
+        self.notes_tab = tk.Frame(self.tab_control, bg="#ffffff")
 
         self.tab_control.add(self.text_tab, text="提取文本")
         self.tab_control.add(self.summary_tab, text="AI 总结")
+        self.tab_control.add(self.notes_tab, text="笔记管理")
+        self.tab_control.bind("<<NotebookTabChanged>>", self._on_tab_changed)
 
         self.text_preview = tk.Text(
             self.text_tab,
@@ -180,8 +197,52 @@ class AINoteAssistant:
         )
         self.summary_preview.pack(fill=tk.BOTH, expand=True, padx=12, pady=12)
 
+        # ── 笔记管理标签页 ──
+        notes_toolbar = tk.Frame(self.notes_tab, bg="#ffffff")
+        notes_toolbar.pack(fill=tk.X, padx=12, pady=(12, 6))
+
+        tk.Label(
+            notes_toolbar, text="历史笔记",
+            font=("Microsoft YaHei UI", 12, "bold"),
+            bg="#ffffff", fg="#1f2a44"
+        ).pack(side=tk.LEFT)
+
+        ttk.Button(
+            notes_toolbar, text="删除选中", style="Ghost.TButton",
+            command=self._delete_note
+        ).pack(side=tk.RIGHT, padx=4)
+        ttk.Button(
+            notes_toolbar, text="查看详情", style="Ghost.TButton",
+            command=self._view_note
+        ).pack(side=tk.RIGHT, padx=4)
+        ttk.Button(
+            notes_toolbar, text="刷新列表", style="Ghost.TButton",
+            command=self._load_notes
+        ).pack(side=tk.RIGHT, padx=4)
+
+        columns = ("标题", "时间", "摘要预览")
+        self.notes_tree = ttk.Treeview(
+            self.notes_tab, columns=columns,
+            show="headings", height=10
+        )
+        for col in columns:
+            self.notes_tree.heading(col, text=col)
+        self.notes_tree.column("标题", width=180)
+        self.notes_tree.column("时间", width=150)
+        self.notes_tree.column("摘要预览", width=320)
+        self.notes_tree.pack(fill=tk.BOTH, expand=True, padx=12, pady=(0, 12))
+
+        # 双击查看笔记详情
+        self.notes_tree.bind("<Double-1>", lambda e: self._view_note())
+
     def set_status(self, text):
         self.status_var.set(text)
+
+    def _on_tab_changed(self, event):
+        """标签页切换时自动刷新笔记列表"""
+        current_tab = self.tab_control.tab(self.tab_control.select(), "text")
+        if current_tab == "笔记管理":
+            self._load_notes()
 
     def select_file(self):
         filetypes = [
@@ -222,14 +283,33 @@ class AINoteAssistant:
             messagebox.showerror("错误", "请先选择文件")
             return
 
-        self.set_status("正在上传并提取文本...")
+        # 禁用按钮，显示进度条
         self.save_file_button.config(state=tk.DISABLED)
         self.summary_data = None
+        self._thread_error = None
+        self.set_status("正在上传并提取文本...")
+        self.progress.pack(fill=tk.X, side=tk.BOTTOM)
+        self.progress.start(10)
+
+        # 在后台线程中执行
+        self._process_thread = threading.Thread(
+            target=self._process_in_thread, daemon=True
+        )
+        self._process_thread.start()
+        self.root.after(100, self._poll_thread)
+
+    def _process_in_thread(self):
+        """后台线程：上传 → 提取 → 总结 → 自动保存"""
+        file_path = self.file_path
+        api_base = self.api_base
+        provider_ids = self._provider_ids[:]
+        ai_selector_current = self.ai_selector.current() if self._provider_ids else -1
 
         try:
-            with open(self.file_path, "rb") as f:
-                files = {"file": (os.path.basename(self.file_path), f)}
-                response = requests.post(f"{self.api_base}/upload", files=files)
+            # 上传提取
+            with open(file_path, "rb") as f:
+                files = {"file": (os.path.basename(file_path), f)}
+                response = requests.post(f"{api_base}/upload", files=files)
                 if response.status_code >= 400:
                     try:
                         detail = response.json().get("detail", response.text)
@@ -239,18 +319,14 @@ class AINoteAssistant:
                 upload_data = response.json()
 
             text = upload_data.get("text", "")
-            self.text_preview.delete("1.0", tk.END)
-            self.text_preview.insert(tk.END, text or "未提取到文本内容。")
-            self.tab_control.select(self.text_tab)
 
-            self.set_status("正在生成 AI 总结...")
+            # AI 总结
             provider_id = None
-            if self._provider_ids:
-                idx = self.ai_selector.current()
-                if 0 <= idx < len(self._provider_ids):
-                    provider_id = self._provider_ids[idx]
+            if provider_ids:
+                if 0 <= ai_selector_current < len(provider_ids):
+                    provider_id = provider_ids[ai_selector_current]
             summary_response = requests.post(
-                f"{self.api_base}/summarize",
+                f"{api_base}/summarize",
                 json={"text": text, "provider_id": provider_id}
             )
             if summary_response.status_code >= 400:
@@ -259,23 +335,76 @@ class AINoteAssistant:
                 except ValueError:
                     detail = summary_response.text
                 raise requests.exceptions.RequestException(f"总结失败: {detail}")
-            self.summary_data = summary_response.json()
+            summary_data = summary_response.json()
 
-            summary_text = self.format_summary(self.summary_data)
-            self.summary_preview.delete("1.0", tk.END)
-            self.summary_preview.insert(tk.END, summary_text)
-            self.tab_control.select(self.summary_tab)
+            # 自动保存笔记
+            try:
+                note_payload = {
+                    "title": os.path.basename(file_path),
+                    "content": text,
+                    "summary": json.dumps(summary_data, ensure_ascii=False),
+                }
+                save_resp = requests.post(f"{api_base}/notes", json=note_payload, timeout=5)
+                if save_resp.status_code >= 400:
+                    self._thread_error = f"笔记保存失败: {save_resp.text}"
+            except Exception:
+                pass  # 保存失败不影响主流程
 
-            self.save_file_button.config(state=tk.NORMAL)
-            self.set_status("处理完成，可以预览内容或保存文档。")
-            messagebox.showinfo("成功", "AI 总结完成，请点击“保存生成文档”以下载 Word 文件。")
-
+            self._process_result = {
+                "text": text,
+                "summary_data": summary_data,
+            }
         except requests.exceptions.RequestException as exc:
-            messagebox.showerror("错误", f"处理失败: {exc}")
-            self.set_status("处理失败。请查看错误详情后重试。")
+            self._thread_error = str(exc)
         except Exception as exc:
-            messagebox.showerror("错误", f"未知错误: {exc}")
+            self._thread_error = f"未知错误: {exc}"
+
+    def _poll_thread(self):
+        """轮询后台线程完成状态"""
+        if self._process_thread is None:
+            return
+        if self._process_thread.is_alive():
+            self.root.after(100, self._poll_thread)
+            return
+        self._on_process_done()
+
+    def _on_process_done(self):
+        """线程完成后更新 UI"""
+        self.progress.stop()
+        self.progress.pack_forget()
+        self._process_thread = None
+
+        if self._thread_error:
+            messagebox.showerror("错误", f"处理失败: {self._thread_error}")
+            self.set_status("处理失败。请查看错误详情后重试。")
+            self.save_file_button.config(state=tk.DISABLED)
+            return
+
+        result = getattr(self, "_process_result", None)
+        if not result:
             self.set_status("处理失败。")
+            return
+
+        text = result["text"]
+        self.summary_data = result["summary_data"]
+
+        # 更新文本预览
+        self.text_preview.delete("1.0", tk.END)
+        self.text_preview.insert(tk.END, text or "未提取到文本内容。")
+
+        # 更新总结预览
+        summary_text = self.format_summary(self.summary_data)
+        self.summary_preview.delete("1.0", tk.END)
+        self.summary_preview.insert(tk.END, summary_text)
+        self.tab_control.select(self.summary_tab)
+
+        self.save_file_button.config(state=tk.NORMAL)
+        self.set_status("处理完成，可以预览内容或保存文档。笔记已自动保存。")
+
+        if self._thread_error:
+            self.set_status(f"处理完成，但{self._thread_error}")
+
+        messagebox.showinfo("成功", 'AI 总结完成！请点击「保存生成文档」以下载 Word 文件。\n笔记已自动保存到「笔记管理」标签页。')
 
     # ── AI 提供商管理 ──────────────────────────────────
 
@@ -328,12 +457,156 @@ class AINoteAssistant:
     # ── 原有方法 ────────────────────────────────────────
 
     def format_summary(self, summary_data):
-        if isinstance(summary_data, dict):
-            lines = []
-            for key, value in summary_data.items():
-                lines.append(f"{key}: {value}")
-            return "\n".join(lines)
-        return str(summary_data)
+        """结构化展示 AI 总结预览"""
+        if not isinstance(summary_data, dict):
+            return str(summary_data)
+
+        lines = []
+
+        # ── 总结 ──
+        summary = summary_data.get("summary", "")
+        if summary:
+            lines.append("━" * 52)
+            lines.append("  📝  总  结")
+            lines.append("━" * 52)
+            lines.append(summary)
+            lines.append("")
+
+        # ── 知识点提炼 ──
+        kp = summary_data.get("knowledge_points", "")
+        if kp:
+            lines.append("─" * 52)
+            lines.append("  📚  知识点提炼")
+            lines.append("─" * 52)
+            lines.append(kp)
+            lines.append("")
+
+        # ── 重点 ──
+        highlights = summary_data.get("highlights", [])
+        if highlights:
+            lines.append("─" * 52)
+            lines.append("  ⭐  重  点")
+            lines.append("─" * 52)
+            for h in highlights:
+                if isinstance(h, str):
+                    lines.append(f"  •  {h}")
+            lines.append("")
+
+        # ── 易错点 ──
+        pitfalls = summary_data.get("pitfalls", [])
+        if pitfalls:
+            lines.append("─" * 52)
+            lines.append("  ⚠️   易 错 点")
+            lines.append("─" * 52)
+            for p in pitfalls:
+                if isinstance(p, str):
+                    lines.append(f"  •  {p}")
+
+        return "\n".join(lines)
+
+    # ── 笔记管理 ────────────────────────────────────────
+
+    def _load_notes(self):
+        """从后端加载笔记列表"""
+        try:
+            resp = requests.get(f"{self.api_base}/notes", timeout=5)
+            if resp.status_code >= 400:
+                raise requests.exceptions.RequestException(resp.text)
+            self._notes_data = resp.json()
+        except Exception as e:
+            self._notes_data = []
+            messagebox.showerror("错误", f"加载笔记失败: {e}")
+            return
+
+        tree = self.notes_tree
+        tree.delete(*tree.get_children())
+        for note in self._notes_data:
+            summary_preview = ""
+            if note.get("summary"):
+                try:
+                    s = json.loads(note["summary"])
+                    summary_preview = s.get("summary", "")[:80]
+                except (json.JSONDecodeError, TypeError):
+                    summary_preview = note["summary"][:80]
+            created = note.get("created_at", "")[:19].replace("T", " ")
+            tree.insert("", tk.END, iid=str(note["id"]), values=(
+                note.get("title", ""),
+                created,
+                summary_preview
+            ))
+
+        self.set_status(f"已加载 {len(self._notes_data)} 条笔记")
+
+    def _view_note(self):
+        """查看选中的笔记详情"""
+        sel = self.notes_tree.selection()
+        if not sel:
+            messagebox.showwarning("提示", "请先在笔记管理标签页中选择一条笔记")
+            return
+        note_id = int(sel[0])
+        note = None
+        for n in self._notes_data:
+            if n["id"] == note_id:
+                note = n
+                break
+        if not note:
+            return
+
+        # 弹窗显示详情
+        win = tk.Toplevel(self.root)
+        win.title(f"笔记详情 - {note.get('title', '')}")
+        win.geometry("700x520")
+        win.configure(bg="#ffffff")
+        win.transient(self.root)
+        win.grab_set()
+
+        # 标题
+        header = tk.Frame(win, bg="#1f2a44", height=50)
+        header.pack(fill=tk.X)
+        header.pack_propagate(False)
+        tk.Label(
+            header, text=note.get("title", "无标题"),
+            font=("Microsoft YaHei UI", 14, "bold"),
+            bg="#1f2a44", fg="#ffffff"
+        ).pack(side=tk.LEFT, padx=18, pady=12)
+
+        # 内容
+        text_widget = tk.Text(
+            win, wrap=tk.WORD, bg="#fbfcfe", fg="#1d2433",
+            relief=tk.FLAT, padx=14, pady=12, font=("Microsoft YaHei UI", 10)
+        )
+        text_widget.pack(fill=tk.BOTH, expand=True, padx=12, pady=12)
+
+        content = note.get("content", "") or ""
+        summary_str = note.get("summary", "") or ""
+        display = f"{'━' * 52}\n  📄 原文内容\n{'━' * 52}\n{content}\n\n"
+        display += f"{'━' * 52}\n  🤖 AI 总结\n{'━' * 52}\n"
+        try:
+            summary_data = json.loads(summary_str)
+            display += self.format_summary(summary_data)
+        except (json.JSONDecodeError, TypeError):
+            display += summary_str
+
+        text_widget.insert("1.0", display)
+        text_widget.config(state=tk.DISABLED)
+
+    def _delete_note(self):
+        """删除选中的笔记"""
+        sel = self.notes_tree.selection()
+        if not sel:
+            messagebox.showwarning("提示", "请先在笔记管理标签页中选择一条笔记")
+            return
+        note_id = int(sel[0])
+        title = self.notes_tree.item(sel[0], "values")[0]
+        if not messagebox.askyesno("确认删除", f"确定要删除笔记「{title}」吗？"):
+            return
+        try:
+            resp = requests.delete(f"{self.api_base}/notes/{note_id}", timeout=5)
+            if resp.status_code >= 400:
+                raise requests.exceptions.RequestException(resp.text)
+            self._load_notes()
+        except Exception as e:
+            messagebox.showerror("错误", f"删除失败: {e}")
 
     def preview_results(self):
         has_text = self.text_preview.get("1.0", tk.END).strip()
@@ -343,7 +616,7 @@ class AINoteAssistant:
             return
         self.tab_control.select(self.text_tab)
         self.set_status("正在预览处理结果。")
-        messagebox.showinfo("预览", "请查看“提取文本”和“AI 总结”标签页中的内容。")
+        messagebox.showinfo("预览", '请查看「提取文本」和「AI 总结」标签页中的内容。')
 
     def save_docx_file(self):
         if not self.summary_data:

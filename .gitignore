@@ -21,6 +21,7 @@ uploads/
 # AI provider config + database (contains user data / API keys)
 backend/configs.json
 *.db
+*.log
 
 # OS
 .DS_Store

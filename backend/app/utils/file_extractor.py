@@ -1,9 +1,12 @@
+import logging
 import os
 from io import BytesIO
 from pptx import Presentation
 from PyPDF2 import PdfReader
 from docx import Document
 import chardet
+
+logger = logging.getLogger(__name__)
 
 try:
     import fitz
@@ -209,7 +212,7 @@ class FileExtractor:
             with open(file_path, 'rb') as f:
                 raw_data = f.read()
                 detected = chardet.detect(raw_data)
-                encoding = detected.get('encoding', 'utf-8')
+                encoding = detected.get('encoding') or 'utf-8'
 
             # 尝试多种编码
             encodings_to_try = [encoding, 'utf-8', 'gbk', 'gb2312', 'utf-16', 'latin1']

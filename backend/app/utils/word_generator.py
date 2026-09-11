@@ -1,8 +1,11 @@
 from docx import Document
 from docx.shared import RGBColor, Pt
-from typing import Dict, Any
+from typing import Any, Dict, Union
 import io
+import logging
 import re
+
+logger = logging.getLogger(__name__)
 
 try:
     import matplotlib
@@ -13,7 +16,7 @@ except Exception:
 
 class WordGenerator:
     @staticmethod
-    def generate_colored_docx(summary_data: Dict[str, Any], output_path: str):
+    def generate_colored_docx(summary_data: Dict[str, Any], output_path: Union[str, io.BytesIO]):
         """生成带颜色的 Word 文档"""
         doc = Document()
         doc.add_heading('AI 笔记总结', 0)

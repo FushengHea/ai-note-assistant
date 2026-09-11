@@ -1,7 +1,31 @@
+import logging
+import os
+from pathlib import Path
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.database import engine, Base
 from app.routers import upload, notes, config
+
+# ── 日志配置 ────────────────────────────────────────────
+
+LOG_LEVEL = logging.DEBUG if os.getenv("AI_NOTE_DEBUG") else logging.INFO
+log_path = Path(__file__).parent / "app.log"
+
+logging.basicConfig(
+    level=LOG_LEVEL,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+    handlers=[
+        logging.FileHandler(log_path, encoding="utf-8"),
+        logging.StreamHandler(),
+    ],
+)
+
+logger = logging.getLogger(__name__)
+logger.info("AI 笔记助手启动 — 日志级别: %s", "DEBUG" if LOG_LEVEL == logging.DEBUG else "INFO")
+
+# ── 应用初始化 ──────────────────────────────────────────
 
 # 启动时自动建表
 Base.metadata.create_all(bind=engine)
