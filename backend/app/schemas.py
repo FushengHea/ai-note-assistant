@@ -15,8 +15,11 @@ class NoteCreate(NoteBase):
     pass
 
 
-class NoteUpdate(NoteBase):
-    pass
+class NoteUpdate(BaseModel):
+    """部分更新：只传需要修改的字段（与 crud.update_note 的 exclude_unset 配合）"""
+    title: Optional[str] = Field(default=None, min_length=1)
+    content: Optional[str] = None
+    summary: Optional[str] = None
 
 
 class Note(NoteBase):

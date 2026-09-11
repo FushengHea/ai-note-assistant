@@ -126,6 +126,19 @@ class TestNotesCRUD:
         assert resp.status_code == 200
         assert resp.json()["title"] == "更新标题"
 
+    def test_update_note_partial(self, api):
+        """只传部分字段（如仅 summary）也应成功，其余字段保持不变"""
+        note_id = self._create_note(api)
+        resp = requests.put(
+            f"{api}/notes/{note_id}",
+            json={"summary": '{"summary": "只更新总结"}'},
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["title"] == "测试笔记"
+        assert data["content"] == "这是测试内容。"
+        assert "只更新总结" in data["summary"]
+
     def test_delete_note(self, api):
         note_id = self._create_note(api)
         resp = requests.delete(f"{api}/notes/{note_id}")
@@ -204,11 +217,16 @@ class TestProviders:
 
 
 # ═══════════════════════════════════════════════════════════
-# 根路径
+# 根路径（托管 Web 前端）与系统端点
 # ═══════════════════════════════════════════════════════════
 
 class TestRoot:
-    def test_root(self, server):
+    def test_root_serves_web_ui(self, server):
         resp = requests.get(server)
         assert resp.status_code == 200
-        assert "message" in resp.json()
+        assert "text/html" in resp.headers["content-type"]
+
+    def test_health(self, api):
+        resp = requests.get(f"{api}/health")
+        assert resp.status_code == 200
+        assert resp.json()["status"] == "ok"

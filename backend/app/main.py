@@ -4,6 +4,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from app.database import engine, Base
 from app.routers import upload, notes, config
 
@@ -46,9 +47,20 @@ app.include_router(upload.router, prefix="/api", tags=["文件上传"])
 app.include_router(notes.router, prefix="/api", tags=["笔记管理"])
 app.include_router(config.router, prefix="/api", tags=["AI 配置"])
 
-@app.get("/")
-async def root():
-    return {"message": "AI 笔记助手后端 API"}
+
+@app.get("/api/health", tags=["系统"])
+async def health():
+    """健康检查（供客户端探测后端是否在线）"""
+    return {"status": "ok"}
+
+
+# ── Web 前端 ────────────────────────────────────────────
+# 项目根目录下的 web/ 由 FastAPI 直接托管，访问 http://localhost:8000 即可使用
+WEB_DIR = Path(__file__).resolve().parents[2] / "web"
+if WEB_DIR.is_dir():
+    app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
+else:
+    logger.warning("Web 前端目录不存在，仅提供 API 服务: %s", WEB_DIR)
 
 if __name__ == "__main__":
     import uvicorn

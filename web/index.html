@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AI 笔记助手</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📝</text></svg>">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div id="app">
+    <!-- 顶栏 -->
+    <header class="app-header">
+      <div class="brand">
+        <span class="brand-logo">📝</span>
+        <span class="brand-name">AI 笔记助手</span>
+      </div>
+      <div class="header-actions">
+        <span id="backend-status" class="status-dot" title="检测后端连接中…"></span>
+        <label class="provider-label" for="provider-select">AI 模型</label>
+        <select id="provider-select" class="provider-select" title="选择用于总结的 AI 模型">
+          <option value="">加载中…</option>
+        </select>
+        <button type="button" class="btn ghost" data-action="settings">⚙️ 管理 AI 配置</button>
+      </div>
+    </header>
+
+    <!-- 主体布局 -->
+    <div class="layout">
+      <!-- 侧栏：操作 + 搜索 + 笔记列表 -->
+      <aside class="sidebar">
+        <div class="sidebar-actions">
+          <button type="button" class="btn accent block" data-action="new-note">＋ 新建笔记</button>
+          <button type="button" class="btn ghost block" data-action="upload">📄 上传文档总结</button>
+        </div>
+        <div class="search-box">
+          <span class="search-icon">🔍</span>
+          <input id="search-input" type="search" placeholder="搜索笔记标题或内容…" autocomplete="off">
+        </div>
+        <div id="note-list" class="note-list" aria-label="笔记列表"></div>
+        <div id="note-count" class="note-count"></div>
+      </aside>
+
+      <!-- 主区域：空状态 / 笔记详情（由 notes.js 渲染） -->
+      <main id="main" class="main"></main>
+    </div>
+  </div>
+
+  <!-- 弹窗与提示的挂载点 -->
+  <div id="modal-root"></div>
+  <div id="toast-root" aria-live="polite"></div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

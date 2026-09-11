@@ -41,9 +41,17 @@ python -m app.main
 uvicorn app.main:app --reload
 ```
 
+启动后访问 `http://localhost:8000` 使用 Web 前端（由本服务直接托管，源码位于项目根目录 `web/`）。
+
 ## API 文档
 
 启动后访问 `http://localhost:8000/docs` 查看 Swagger UI。
+
+## 集成测试
+
+```bash
+python -m pytest tests -v
+```
 
 ## 项目结构
 

@@ -9,7 +9,13 @@ from app.schemas import NoteCreate, NoteUpdate
 
 
 def get_notes(db: Session, skip: int = 0, limit: int = 100) -> list[models.Note]:
-    return db.query(models.Note).offset(skip).limit(limit).all()
+    return (
+        db.query(models.Note)
+        .order_by(models.Note.updated_at.desc())
+        .offset(skip)
+        .limit(limit)
+        .all()
+    )
 
 
 def get_note(db: Session, note_id: int) -> Optional[models.Note]:

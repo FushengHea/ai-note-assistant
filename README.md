@@ -1,15 +1,16 @@
 # AI 笔记助手
 
-完整的 AI 笔记助手项目，包括后端 API 和桌面客户端。
+完整的 AI 笔记助手项目，包括后端 API、Web 前端和桌面客户端。
 
 ## 项目结构
 
 ```
 AI笔记助手/
-├── backend/          # FastAPI 后端
+├── backend/          # FastAPI 后端（同时托管 Web 前端）
 │   ├── run.py        # 启动入口（自动切换 venv）
 │   ├── .env          # API 密钥配置（需自行创建）
 │   ├── requirements.txt
+│   ├── tests/        # 集成测试
 │   └── app/
 │       ├── main.py
 │       ├── models.py
@@ -18,11 +19,17 @@ AI笔记助手/
 │       ├── database.py
 │       ├── routers/
 │       │   ├── upload.py
-│       │   └── notes.py
+│       │   ├── notes.py
+│       │   └── config.py
 │       └── utils/
 │           ├── file_extractor.py   # 多格式文本提取
-│           ├── ai_summarizer.py    # AI 总结（DeepSeek）
+│           ├── ai_summarizer.py    # AI 总结（多提供商可切换）
+│           ├── config_manager.py   # AI 提供商配置管理
 │           └── word_generator.py   # 彩色 Word 文档生成
+├── web/              # Web 前端（原生 HTML/CSS/JS，无构建依赖）
+│   ├── index.html
+│   ├── css/
+│   └── js/
 ├── desktop/          # Tkinter 桌面客户端
 │   ├── main.py
 │   └── requirements.txt
@@ -31,9 +38,15 @@ AI笔记助手/
 
 ## 功能
 
+- **Web 端**：启动后端后访问 `http://localhost:8000` 即可使用
+  - 笔记列表（搜索、按更新时间倒序）、笔记编辑（自动保存）
+  - 上传文档（支持拖拽）→ 提取文本 → AI 总结 → 保存为笔记
+  - AI 重新总结（可取消）、总结 Markdown 渲染（含公式与代码高亮）
+  - AI 提供商管理（添加 / 编辑 / 删除 / 切换）
+  - 导出彩色 Word 文档
 - 上传文件（PPTX / PDF / DOCX / DOC / TXT / 图片）
 - 自动文本提取（含 PDF 图片 OCR）
-- AI 总结（DeepSeek，生成摘要、知识点、重点、易错点）
+- AI 总结（多提供商动态切换，长文本自动分块）
 - 生成彩色 Word 文档（含公式渲染）
 - 笔记 CRUD 管理
 
@@ -75,7 +88,10 @@ pip install -r requirements.txt
 python run.py
 ```
 
-服务启动在 `http://localhost:8000`，API 文档在 `http://localhost:8000/docs`。
+服务启动在 `http://localhost:8000`：
+
+- **Web 端**：直接访问 [http://localhost:8000](http://localhost:8000)
+- API 文档：`http://localhost:8000/docs`
 
 ### 5. 启动桌面客户端
 
@@ -97,7 +113,10 @@ python main.py
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
+| `GET` | `/` | Web 前端页面 |
+| `GET` | `/api/health` | 健康检查 |
 | `POST` | `/api/upload` | 上传文件，返回提取的文本 |
 | `POST` | `/api/summarize` | AI 总结文本 |
 | `POST` | `/api/generate-docx` | 生成 Word 文档并下载 |
 | `GET/POST/PUT/DELETE` | `/api/notes` | 笔记 CRUD |
+| `GET/POST/PUT/DELETE` | `/api/providers` | AI 提供商管理 |

@@ -16,7 +16,7 @@ class AINoteAssistant:
         self.root.minsize(900, 640)
 
         self.api_base = os.getenv("AI_NOTE_API_BASE", "http://localhost:8000/api")
-        self.web_portal_url = os.getenv("AI_NOTE_WEB_URL", "http://localhost:8000/docs")
+        self.web_portal_url = os.getenv("AI_NOTE_WEB_URL", "http://localhost:8000")
 
         self.file_path = None
         self.generated_file_path = None
