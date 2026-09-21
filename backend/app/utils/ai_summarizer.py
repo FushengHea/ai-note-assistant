@@ -110,6 +110,45 @@ class AISummarizer:
 
         return result
 
+    def answer_question(
+        self,
+        question: str,
+        context: str = "",
+        provider_id: Optional[str] = None,
+    ) -> str:
+        """Answer a question using retrieved knowledge-base context when available."""
+        if provider_id is None:
+            provider_id = self._config.get_active_provider_id()
+        if provider_id is None:
+            raise ValueError("未配置 AI 提供商。请先在设置中添加并启用一个 AI 配置。")
+
+        client, model = self._get_client(provider_id)
+        system_prompt = (
+            "你是 AI 学习助手。优先依据提供的知识库资料回答，并清楚区分资料中的事实与推断。"
+            "如果资料不足，请明确说明，再给出通用解释；不要编造资料来源。回答使用简洁、易读的中文。"
+        )
+        material = context.strip() or "（未选择知识库或没有检索到相关资料，请基于通用知识回答。）"
+        user_prompt = f"知识库资料：\n{material}\n\n用户问题：{question}"
+
+        last_error = None
+        for attempt in range(1, MAX_RETRIES + 1):
+            try:
+                response = client.chat.completions.create(
+                    model=model,
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    max_tokens=3000,
+                    temperature=0.25,
+                )
+                return (response.choices[0].message.content or "").strip()
+            except Exception as exc:
+                last_error = exc
+                if attempt < MAX_RETRIES:
+                    time.sleep(RETRY_DELAY * attempt)
+        raise RuntimeError(f"AI 回答失败（已重试 {MAX_RETRIES} 次）：{last_error}")
+
     # ── 长文本分块 ──────────────────────────────────────
 
     @staticmethod

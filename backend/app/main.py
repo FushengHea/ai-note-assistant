@@ -6,7 +6,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from app.database import engine, Base
-from app.routers import upload, notes, config
+from app.routers import upload, notes, config, knowledge
 
 # ── 日志配置 ────────────────────────────────────────────
 
@@ -46,6 +46,7 @@ app.add_middleware(
 app.include_router(upload.router, prefix="/api", tags=["文件上传"])
 app.include_router(notes.router, prefix="/api", tags=["笔记管理"])
 app.include_router(config.router, prefix="/api", tags=["AI 配置"])
+app.include_router(knowledge.router, prefix="/api", tags=["知识库与问答"])
 
 
 @app.get("/api/health", tags=["系统"])

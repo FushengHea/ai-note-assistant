@@ -152,6 +152,42 @@ class TestNotesCRUD:
 
 
 # ═══════════════════════════════════════════════════════════
+# 学科知识库
+# ═══════════════════════════════════════════════════════════
+
+class TestKnowledgeBases:
+    def test_create_upload_list_and_delete(self, api, sample_txt):
+        create = requests.post(
+            f"{api}/knowledge-bases",
+            json={"name": "测试学科", "description": "自动化测试"},
+        )
+        assert create.status_code == 201
+        base_id = create.json()["id"]
+
+        try:
+            with open(sample_txt, "rb") as stream:
+                upload = requests.post(
+                    f"{api}/knowledge-bases/{base_id}/documents",
+                    files={"file": ("knowledge.txt", stream)},
+                )
+            assert upload.status_code == 201
+            assert upload.json()["filename"] == "knowledge.txt"
+
+            listed = requests.get(f"{api}/knowledge-bases")
+            assert listed.status_code == 200
+            base = next(item for item in listed.json() if item["id"] == base_id)
+            assert len(base["documents"]) == 1
+            assert base["documents"][0]["size"] > 0
+        finally:
+            deleted = requests.delete(f"{api}/knowledge-bases/{base_id}")
+            assert deleted.status_code == 200
+
+    def test_missing_knowledge_base(self, api):
+        resp = requests.delete(f"{api}/knowledge-bases/99999")
+        assert resp.status_code == 404
+
+
+# ═══════════════════════════════════════════════════════════
 # AI 提供商配置
 # ═══════════════════════════════════════════════════════════
 

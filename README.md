@@ -47,6 +47,8 @@ AI笔记助手/
 - 上传文件（PPTX / PDF / DOCX / DOC / TXT / 图片）
 - 自动文本提取（含 PDF 图片 OCR）
 - AI 总结（多提供商动态切换，长文本自动分块）
+- 学科知识库（原文件与提取文本持久保存，可持续补充资料）
+- 基于知识库检索的 Agent 问答（回答标注参考文件）
 - 生成彩色 Word 文档（含公式渲染）
 - 笔记 CRUD 管理
 
@@ -120,3 +122,9 @@ python main.py
 | `POST` | `/api/generate-docx` | 生成 Word 文档并下载 |
 | `GET/POST/PUT/DELETE` | `/api/notes` | 笔记 CRUD |
 | `GET/POST/PUT/DELETE` | `/api/providers` | AI 提供商管理 |
+| `GET/POST/DELETE` | `/api/knowledge-bases` | 学科知识库管理 |
+| `POST` | `/api/knowledge-bases/{id}/documents` | 向知识库添加并持久化文件 |
+| `DELETE` | `/api/knowledge-documents/{id}` | 移除知识文件 |
+| `POST` | `/api/questions` | 向 Agent 提问，可指定知识库 |
+
+知识库原文件保存在 `uploads/knowledge/`，提取文本和文件信息保存在 SQLite 中。删除知识库时会同步删除其文件。桌面端的“学科知识库”和“向 Agent 提问”标签页可直接使用这些功能。

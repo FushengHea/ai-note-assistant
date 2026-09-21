@@ -3,7 +3,7 @@ import os
 import threading
 import webbrowser
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import requests
 
@@ -12,8 +12,8 @@ class AINoteAssistant:
     def __init__(self, root):
         self.root = root
         self.root.title("AI 笔记助手")
-        self.root.geometry("980x720")
-        self.root.minsize(900, 640)
+        self.root.geometry("1180x780")
+        self.root.minsize(1020, 680)
 
         self.api_base = os.getenv("AI_NOTE_API_BASE", "http://localhost:8000/api")
         self.web_portal_url = os.getenv("AI_NOTE_WEB_URL", "http://localhost:8000")
@@ -32,62 +32,68 @@ class AINoteAssistant:
 
         # 笔记数据缓存
         self._notes_data: list[dict] = []
+        self._knowledge_data: list[dict] = []
+        self._qa_thread: threading.Thread | None = None
+        self._qa_result: dict | None = None
+        self._qa_error: str | None = None
 
         self._configure_window()
         self.create_widgets()
         self.refresh_providers()
 
     def _configure_window(self):
-        self.root.configure(bg="#f4f6fb")
+        self.root.configure(bg="#f5f7fb")
         self.root.option_add("*Font", ("Microsoft YaHei UI", 10))
 
         style = ttk.Style()
         style.theme_use("clam")
-        style.configure("TFrame", background="#f4f6fb")
-        style.configure("Header.TFrame", background="#1f2a44")
+        style.configure("TFrame", background="#f5f7fb")
+        style.configure("Header.TFrame", background="#111827")
         style.configure("Card.TFrame", background="#ffffff")
         style.configure("TLabel", background="#f4f6fb", foreground="#24324a")
         style.configure("Header.TLabel", background="#1f2a44", foreground="#ffffff")
         style.configure("Title.TLabel", font=("Microsoft YaHei UI", 20, "bold"), background="#1f2a44", foreground="#ffffff")
         style.configure("Subtitle.TLabel", font=("Microsoft YaHei UI", 10), background="#1f2a44", foreground="#d7e1f2")
-        style.configure("Accent.TButton", font=("Microsoft YaHei UI", 10, "bold"), padding=(14, 10))
-        style.map("Accent.TButton", background=[("active", "#375a9e"), ("!disabled", "#2f5bea")], foreground=[("!disabled", "#ffffff")])
+        style.configure("Accent.TButton", font=("Microsoft YaHei UI", 10, "bold"), padding=(16, 11), borderwidth=0)
+        style.map("Accent.TButton", background=[("active", "#4f46e5"), ("!disabled", "#6366f1")], foreground=[("!disabled", "#ffffff")])
         style.configure("Ghost.TButton", font=("Microsoft YaHei UI", 10), padding=(12, 10))
         style.map("Ghost.TButton", background=[("active", "#e8eef9"), ("!disabled", "#eef3fb")], foreground=[("!disabled", "#24324a")])
         style.configure("TNotebook", background="#f4f6fb", borderwidth=0)
-        style.configure("TNotebook.Tab", padding=(16, 8), font=("Microsoft YaHei UI", 10, "bold"))
-        style.map("TNotebook.Tab", background=[("selected", "#ffffff"), ("!selected", "#dfe7f5")])
-        style.configure("Status.TLabel", background="#eaf0fb", foreground="#41506b", padding=(10, 6))
+        style.configure("TNotebook.Tab", padding=(19, 10), font=("Microsoft YaHei UI", 10, "bold"), borderwidth=0)
+        style.map("TNotebook.Tab", background=[("selected", "#ffffff"), ("!selected", "#eef2ff")], foreground=[("selected", "#4f46e5"), ("!selected", "#64748b")])
+        style.configure("Status.TLabel", background="#eef2ff", foreground="#475569", padding=(14, 8))
+        style.configure("Treeview", background="#ffffff", fieldbackground="#ffffff", foreground="#334155", rowheight=34, borderwidth=0)
+        style.configure("Treeview.Heading", background="#f1f5f9", foreground="#334155", font=("Microsoft YaHei UI", 10, "bold"), padding=8)
 
     def create_widgets(self):
-        header = tk.Frame(self.root, bg="#1f2a44", height=110)
+        header = tk.Frame(self.root, bg="#111827", height=104)
         header.pack(fill=tk.X)
         header.pack_propagate(False)
 
-        header_left = tk.Frame(header, bg="#1f2a44")
+        header_left = tk.Frame(header, bg="#111827")
         header_left.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=24, pady=18)
 
         tk.Label(
             header_left,
-            text="AI 笔记助手",
+            text="✦  AI 学习空间",
             font=("Microsoft YaHei UI", 22, "bold"),
-            bg="#1f2a44",
+            bg="#111827",
             fg="#ffffff"
         ).pack(anchor="w")
         tk.Label(
             header_left,
-            text="上传文件，提取文本，总结内容，生成文档，也可以直接跳转到网页端。",
+            text="笔记整理 · 学科知识库 · 智能问答",
             font=("Microsoft YaHei UI", 10),
-            bg="#1f2a44",
-            fg="#d7e1f2"
+            bg="#111827",
+            fg="#a5b4fc"
         ).pack(anchor="w", pady=(8, 0))
 
-        header_right = tk.Frame(header, bg="#1f2a44")
+        header_right = tk.Frame(header, bg="#111827")
         header_right.pack(side=tk.RIGHT, padx=20, pady=26)
         ttk.Button(header_right, text="打开网页端", style="Ghost.TButton", command=self.open_web_portal).pack(side=tk.RIGHT, padx=6)
         ttk.Button(header_right, text="检查后端连接", style="Ghost.TButton", command=self.check_backend).pack(side=tk.RIGHT, padx=6)
 
-        main = tk.Frame(self.root, bg="#f4f6fb")
+        main = tk.Frame(self.root, bg="#f5f7fb")
         main.pack(fill=tk.BOTH, expand=True, padx=18, pady=16)
 
         control_card = self._create_card(main)
@@ -167,10 +173,14 @@ class AINoteAssistant:
         self.text_tab = tk.Frame(self.tab_control, bg="#ffffff")
         self.summary_tab = tk.Frame(self.tab_control, bg="#ffffff")
         self.notes_tab = tk.Frame(self.tab_control, bg="#ffffff")
+        self.knowledge_tab = tk.Frame(self.tab_control, bg="#ffffff")
+        self.qa_tab = tk.Frame(self.tab_control, bg="#ffffff")
 
-        self.tab_control.add(self.text_tab, text="提取文本")
-        self.tab_control.add(self.summary_tab, text="AI 总结")
-        self.tab_control.add(self.notes_tab, text="笔记管理")
+        self.tab_control.add(self.text_tab, text="  文本提取  ")
+        self.tab_control.add(self.summary_tab, text="  AI 总结  ")
+        self.tab_control.add(self.notes_tab, text="  我的笔记  ")
+        self.tab_control.add(self.knowledge_tab, text="  学科知识库  ")
+        self.tab_control.add(self.qa_tab, text="  向 Agent 提问  ")
         self.tab_control.bind("<<NotebookTabChanged>>", self._on_tab_changed)
 
         self.text_preview = tk.Text(
@@ -235,14 +245,74 @@ class AINoteAssistant:
         # 双击查看笔记详情
         self.notes_tree.bind("<Double-1>", lambda e: self._view_note())
 
+        self._build_knowledge_tab()
+        self._build_qa_tab()
+
+    def _section_title(self, parent, title, subtitle):
+        box = tk.Frame(parent, bg="#ffffff")
+        box.pack(fill=tk.X, padx=20, pady=(18, 10))
+        tk.Label(box, text=title, font=("Microsoft YaHei UI", 15, "bold"), bg="#ffffff", fg="#0f172a").pack(anchor="w")
+        tk.Label(box, text=subtitle, font=("Microsoft YaHei UI", 9), bg="#ffffff", fg="#64748b").pack(anchor="w", pady=(4, 0))
+        return box
+
+    def _build_knowledge_tab(self):
+        head = self._section_title(self.knowledge_tab, "学科知识库", "文件原文与提取内容会持久保存，供 Agent 后续问答检索。")
+        ttk.Button(head, text="＋ 新建知识库", style="Accent.TButton", command=self._create_knowledge_base).pack(side=tk.RIGHT)
+        ttk.Button(head, text="添加文件", style="Ghost.TButton", command=self._add_knowledge_file).pack(side=tk.RIGHT, padx=8)
+        ttk.Button(head, text="删除", style="Ghost.TButton", command=self._delete_knowledge_base).pack(side=tk.RIGHT)
+
+        body = tk.Frame(self.knowledge_tab, bg="#ffffff")
+        body.pack(fill=tk.BOTH, expand=True, padx=20, pady=(0, 18))
+        self.kb_tree = ttk.Treeview(body, columns=("学科", "文件数", "说明"), show="headings")
+        for col in ("学科", "文件数", "说明"):
+            self.kb_tree.heading(col, text=col)
+        self.kb_tree.column("学科", width=210)
+        self.kb_tree.column("文件数", width=90, anchor="center")
+        self.kb_tree.column("说明", width=360)
+        self.kb_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        side = tk.Frame(body, bg="#f8fafc", width=310, highlightthickness=1, highlightbackground="#e2e8f0")
+        side.pack(side=tk.RIGHT, fill=tk.Y, padx=(14, 0))
+        side.pack_propagate(False)
+        tk.Label(side, text="库内文件", font=("Microsoft YaHei UI", 11, "bold"), bg="#f8fafc", fg="#0f172a").pack(anchor="w", padx=14, pady=(14, 8))
+        self.kb_files = tk.Listbox(side, bg="#f8fafc", fg="#475569", relief=tk.FLAT, selectbackground="#c7d2fe", activestyle="none")
+        self.kb_files.pack(fill=tk.BOTH, expand=True, padx=10, pady=(0, 10))
+        ttk.Button(side, text="移除选中文件", style="Ghost.TButton", command=self._delete_knowledge_file).pack(fill=tk.X, padx=10, pady=(0, 10))
+        self.kb_tree.bind("<<TreeviewSelect>>", lambda _e: self._show_knowledge_files())
+
+    def _build_qa_tab(self):
+        head = self._section_title(self.qa_tab, "向 Agent 提问", "可选择一个学科知识库，让回答优先依据你长期保存的资料。")
+        selector = tk.Frame(head, bg="#ffffff")
+        selector.pack(side=tk.RIGHT)
+        tk.Label(selector, text="知识库", bg="#ffffff", fg="#64748b").pack(side=tk.LEFT, padx=(0, 8))
+        self.qa_kb = ttk.Combobox(selector, state="readonly", width=24)
+        self.qa_kb.pack(side=tk.LEFT)
+
+        chat = tk.Frame(self.qa_tab, bg="#f8fafc", highlightthickness=1, highlightbackground="#e2e8f0")
+        chat.pack(fill=tk.BOTH, expand=True, padx=20, pady=(0, 12))
+        self.qa_answer = tk.Text(chat, wrap=tk.WORD, bg="#f8fafc", fg="#1e293b", relief=tk.FLAT, padx=22, pady=18, spacing1=3, spacing3=7)
+        self.qa_answer.pack(fill=tk.BOTH, expand=True)
+        self.qa_answer.insert("1.0", "你好！选择知识库后，可以问我概念解释、资料对比、复习提纲等问题。")
+        self.qa_answer.config(state=tk.DISABLED)
+
+        askbar = tk.Frame(self.qa_tab, bg="#ffffff")
+        askbar.pack(fill=tk.X, padx=20, pady=(0, 18))
+        self.qa_question = tk.Entry(askbar, font=("Microsoft YaHei UI", 11), relief=tk.SOLID, borderwidth=1)
+        self.qa_question.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=10)
+        self.qa_question.bind("<Return>", lambda _e: self._ask_agent())
+        self.qa_send = ttk.Button(askbar, text="发送问题  ➜", style="Accent.TButton", command=self._ask_agent)
+        self.qa_send.pack(side=tk.RIGHT, padx=(10, 0))
+
     def set_status(self, text):
         self.status_var.set(text)
 
     def _on_tab_changed(self, event):
         """标签页切换时自动刷新笔记列表"""
         current_tab = self.tab_control.tab(self.tab_control.select(), "text")
-        if current_tab == "笔记管理":
+        if "我的笔记" in current_tab:
             self._load_notes()
+        elif "学科知识库" in current_tab or "Agent" in current_tab:
+            self._load_knowledge_bases()
 
     def select_file(self):
         filetypes = [
@@ -608,6 +678,200 @@ class AINoteAssistant:
         except Exception as e:
             messagebox.showerror("错误", f"删除失败: {e}")
 
+    # ── 知识库 ─────────────────────────────────────────
+
+    def _load_knowledge_bases(self):
+        try:
+            resp = requests.get(f"{self.api_base}/knowledge-bases", timeout=8)
+            if resp.status_code >= 400:
+                raise requests.exceptions.RequestException(resp.text)
+            self._knowledge_data = resp.json()
+        except Exception as exc:
+            self.set_status(f"知识库加载失败：{exc}")
+            return
+
+        selected = self.kb_tree.selection()
+        selected_id = selected[0] if selected else None
+        self.kb_tree.delete(*self.kb_tree.get_children())
+        for base in self._knowledge_data:
+            self.kb_tree.insert("", tk.END, iid=str(base["id"]), values=(
+                base.get("name", ""), len(base.get("documents", [])), base.get("description") or "—"
+            ))
+        if selected_id and self.kb_tree.exists(selected_id):
+            self.kb_tree.selection_set(selected_id)
+        self._show_knowledge_files()
+
+        values = ["不使用知识库（通用问答）"] + [b["name"] for b in self._knowledge_data]
+        current = self.qa_kb.current()
+        self.qa_kb["values"] = values
+        self.qa_kb.current(current if 0 <= current < len(values) else 0)
+        self.set_status(f"已加载 {len(self._knowledge_data)} 个知识库")
+
+    def _selected_knowledge_base(self):
+        selection = self.kb_tree.selection()
+        if not selection:
+            return None
+        base_id = int(selection[0])
+        return next((b for b in self._knowledge_data if b["id"] == base_id), None)
+
+    def _show_knowledge_files(self):
+        self.kb_files.delete(0, tk.END)
+        base = self._selected_knowledge_base()
+        if not base:
+            self.kb_files.insert(tk.END, "选择左侧知识库查看文件")
+            return
+        documents = base.get("documents", [])
+        if not documents:
+            self.kb_files.insert(tk.END, "暂无文件")
+        for document in documents:
+            size = document.get("size", 0)
+            self.kb_files.insert(tk.END, f"{document['filename']}  ·  {size / 1024:.1f} KB")
+
+    def _create_knowledge_base(self):
+        name = simpledialog.askstring("新建知识库", "学科名称（例如：高等数学）：", parent=self.root)
+        if not name or not name.strip():
+            return
+        description = simpledialog.askstring("知识库说明", "选填：简要说明学习范围", parent=self.root)
+        try:
+            resp = requests.post(
+                f"{self.api_base}/knowledge-bases",
+                json={"name": name.strip(), "description": (description or "").strip() or None},
+                timeout=8,
+            )
+            if resp.status_code >= 400:
+                raise requests.exceptions.RequestException(resp.json().get("detail", resp.text))
+            self._load_knowledge_bases()
+            created_id = str(resp.json()["id"])
+            self.kb_tree.selection_set(created_id)
+            self.kb_tree.focus(created_id)
+            self._show_knowledge_files()
+        except Exception as exc:
+            messagebox.showerror("创建失败", str(exc))
+
+    def _delete_knowledge_base(self):
+        base = self._selected_knowledge_base()
+        if not base:
+            messagebox.showwarning("提示", "请先选择一个知识库")
+            return
+        if not messagebox.askyesno("删除知识库", f"确定删除「{base['name']}」及其中所有文件吗？"):
+            return
+        try:
+            resp = requests.delete(f"{self.api_base}/knowledge-bases/{base['id']}", timeout=8)
+            if resp.status_code >= 400:
+                raise requests.exceptions.RequestException(resp.text)
+            self._load_knowledge_bases()
+        except Exception as exc:
+            messagebox.showerror("删除失败", str(exc))
+
+    def _add_knowledge_file(self):
+        base = self._selected_knowledge_base()
+        if not base:
+            messagebox.showwarning("提示", "请先选择要添加文件的知识库")
+            return
+        path = filedialog.askopenfilename(filetypes=[
+            ("支持的文件", "*.pptx *.pdf *.doc *.docx *.png *.jpg *.jpeg *.bmp *.tiff *.tif *.webp *.txt"),
+            ("所有文件", "*.*"),
+        ])
+        if not path:
+            return
+        self.set_status(f"正在将 {os.path.basename(path)} 加入知识库…")
+        try:
+            with open(path, "rb") as stream:
+                resp = requests.post(
+                    f"{self.api_base}/knowledge-bases/{base['id']}/documents",
+                    files={"file": (os.path.basename(path), stream)}, timeout=300,
+                )
+            if resp.status_code >= 400:
+                raise requests.exceptions.RequestException(resp.json().get("detail", resp.text))
+            self._load_knowledge_bases()
+            self.kb_tree.selection_set(str(base["id"]))
+            self._show_knowledge_files()
+            messagebox.showinfo("入库完成", "文件与提取内容已持久保存，Agent 现在可以检索它。")
+        except Exception as exc:
+            messagebox.showerror("入库失败", str(exc))
+
+    def _delete_knowledge_file(self):
+        base = self._selected_knowledge_base()
+        selected = self.kb_files.curselection()
+        if not base or not selected or not base.get("documents"):
+            messagebox.showwarning("提示", "请先选择一个知识文件")
+            return
+        document = base["documents"][selected[0]]
+        if not messagebox.askyesno("移除文件", f"确定移除「{document['filename']}」吗？"):
+            return
+        try:
+            resp = requests.delete(f"{self.api_base}/knowledge-documents/{document['id']}", timeout=8)
+            if resp.status_code >= 400:
+                raise requests.exceptions.RequestException(resp.text)
+            self._load_knowledge_bases()
+            self.kb_tree.selection_set(str(base["id"]))
+            self._show_knowledge_files()
+        except Exception as exc:
+            messagebox.showerror("移除失败", str(exc))
+
+    # ── Agent 问答 ─────────────────────────────────────
+
+    def _ask_agent(self):
+        question = self.qa_question.get().strip()
+        if not question or (self._qa_thread and self._qa_thread.is_alive()):
+            return
+        knowledge_base_id = None
+        if self.qa_kb.current() > 0 and self.qa_kb.current() - 1 < len(self._knowledge_data):
+            knowledge_base_id = self._knowledge_data[self.qa_kb.current() - 1]["id"]
+        provider_id = None
+        if self._provider_ids and 0 <= self.ai_selector.current() < len(self._provider_ids):
+            provider_id = self._provider_ids[self.ai_selector.current()]
+
+        self.qa_question.delete(0, tk.END)
+        self.qa_send.config(state=tk.DISABLED)
+        self._set_qa_text(f"你：{question}\n\nAgent 正在查找资料并思考…")
+        self._qa_result = None
+        self._qa_error = None
+        self._qa_thread = threading.Thread(
+            target=self._ask_agent_thread,
+            args=(question, knowledge_base_id, provider_id), daemon=True,
+        )
+        self._qa_thread.start()
+        self.root.after(120, self._poll_qa)
+
+    def _ask_agent_thread(self, question, knowledge_base_id, provider_id):
+        try:
+            resp = requests.post(
+                f"{self.api_base}/questions",
+                json={"question": question, "knowledge_base_id": knowledge_base_id, "provider_id": provider_id},
+                timeout=300,
+            )
+            if resp.status_code >= 400:
+                try:
+                    detail = resp.json().get("detail", resp.text)
+                except ValueError:
+                    detail = resp.text
+                raise requests.exceptions.RequestException(detail)
+            self._qa_result = resp.json()
+        except Exception as exc:
+            self._qa_error = str(exc)
+
+    def _poll_qa(self):
+        if self._qa_thread and self._qa_thread.is_alive():
+            self.root.after(120, self._poll_qa)
+            return
+        self.qa_send.config(state=tk.NORMAL)
+        if self._qa_error:
+            self._set_qa_text(f"回答失败：{self._qa_error}")
+            self.set_status("Agent 回答失败")
+            return
+        result = self._qa_result or {}
+        sources = result.get("sources", [])
+        source_text = "、".join(sources) if sources else "通用知识"
+        self._set_qa_text(f"Agent\n\n{result.get('answer', '')}\n\n──────────\n参考：{source_text}")
+        self.set_status("Agent 已完成回答")
+
+    def _set_qa_text(self, text):
+        self.qa_answer.config(state=tk.NORMAL)
+        self.qa_answer.delete("1.0", tk.END)
+        self.qa_answer.insert("1.0", text)
+        self.qa_answer.config(state=tk.DISABLED)
+
     def preview_results(self):
         has_text = self.text_preview.get("1.0", tk.END).strip()
         has_summary = self.summary_preview.get("1.0", tk.END).strip()
@@ -812,17 +1076,23 @@ class ProviderDialog:
         self._initial = initial or {}
         self._on_save = on_save
         self._api_base = os.getenv("AI_NOTE_API_BASE", "http://localhost:8000/api")
+        self._test_thread = None
+        self._test_result = None
+        self._test_error = None
         self._build()
 
     def _build(self):
         self._win = tk.Toplevel(self._parent)
         title = "添加 AI 提供商" if self._mode == "add" else "编辑 AI 提供商"
         self._win.title(title)
-        self._win.geometry("440x340")
+        self._win.geometry("480x500")
+        self._win.minsize(460, 480)
         self._win.resizable(False, False)
         self._win.configure(bg="#f4f6fb")
         self._win.transient(self._parent)
         self._win.grab_set()
+        self._win.bind("<Return>", lambda _event: self._save())
+        self._win.bind("<Escape>", lambda _event: self._win.destroy())
 
         # 标题
         header = tk.Frame(self._win, bg="#1f2a44", height=50)
@@ -834,9 +1104,38 @@ class ProviderDialog:
             bg="#1f2a44", fg="#ffffff"
         ).pack(side=tk.LEFT, padx=18, pady=12)
 
+        # 固定在窗口底部，避免表单内容较高时操作按钮被遮挡
+        actions = tk.Frame(self._win, bg="#ffffff", height=68)
+        actions.pack(side=tk.BOTTOM, fill=tk.X)
+        actions.pack_propagate(False)
+        ttk.Button(
+            actions, text="确定", style="Accent.TButton", command=self._save
+        ).pack(side=tk.RIGHT, padx=(8, 18), pady=14)
+        ttk.Button(
+            actions, text="取消", style="Ghost.TButton", command=self._win.destroy
+        ).pack(side=tk.RIGHT, pady=14)
+        self._test_button = ttk.Button(
+            actions, text="测试连接", style="Ghost.TButton", command=self._test_connection
+        )
+        self._test_button.pack(side=tk.LEFT, padx=18, pady=14)
+
         # 表单
         card = tk.Frame(self._win, bg="#ffffff", highlightthickness=1, highlightbackground="#d9e2f0")
         card.pack(fill=tk.BOTH, expand=True, padx=16, pady=14)
+
+        preset_row = tk.Frame(card, bg="#ffffff")
+        preset_row.pack(fill=tk.X, padx=16, pady=(12, 2))
+        tk.Label(
+            preset_row, text="常用预设", font=("Microsoft YaHei UI", 10, "bold"),
+            bg="#ffffff", fg="#1f2a44"
+        ).pack(side=tk.LEFT)
+        self._preset = ttk.Combobox(
+            preset_row, state="readonly", width=24,
+            values=("DeepSeek", "通义千问（阿里云百炼·北京）", "自定义")
+        )
+        self._preset.pack(side=tk.RIGHT)
+        self._preset.current(0 if self._mode == "add" else 2)
+        self._preset.bind("<<ComboboxSelected>>", self._apply_preset)
 
         fields = [
             ("名称", "name", ""),
@@ -851,7 +1150,7 @@ class ProviderDialog:
                 card, text=label,
                 font=("Microsoft YaHei UI", 10, "bold"),
                 bg="#ffffff", fg="#1f2a44"
-            ).pack(anchor="w", padx=16, pady=(14 if idx == 0 else 8, 2))
+            ).pack(anchor="w", padx=16, pady=(8, 2))
 
             show_char = show if show else ""
             entry = tk.Entry(
@@ -877,11 +1176,70 @@ class ProviderDialog:
 
             self._entries[key] = entry
 
-        # 保存按钮
-        ttk.Button(
-            card, text="保存", style="Accent.TButton",
-            command=self._save
-        ).pack(pady=(18, 14))
+        self._entries["name"].focus_set()
+
+    def _apply_preset(self, _event=None):
+        preset = self._preset.get()
+        values = {
+            "DeepSeek": ("DeepSeek", "https://api.deepseek.com", "deepseek-chat"),
+            "通义千问（阿里云百炼·北京）": (
+                "Qwen", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen3.8-max"
+            ),
+        }.get(preset)
+        if not values:
+            return
+        for key, value in zip(("name", "base_url", "model"), values):
+            entry = self._entries[key]
+            entry.delete(0, tk.END)
+            entry.insert(0, value)
+
+    def _form_values(self):
+        api_key = self._entries["api_key"].get().strip()
+        if self._mode == "edit" and api_key == "留空则保持不变":
+            api_key = ""
+        return {
+            "provider_id": self._provider_id,
+            "api_key": api_key or None,
+            "base_url": self._entries["base_url"].get().strip(),
+            "model": self._entries["model"].get().strip(),
+        }
+
+    def _test_connection(self):
+        values = self._form_values()
+        if not values["base_url"] or not values["model"]:
+            messagebox.showwarning("验证", "Base URL 和模型名称不能为空", parent=self._win)
+            return
+        self._test_button.config(state=tk.DISABLED, text="测试中…")
+        self._test_result = None
+        self._test_error = None
+        self._test_thread = threading.Thread(
+            target=self._test_connection_thread, args=(values,), daemon=True
+        )
+        self._test_thread.start()
+        self._win.after(120, self._poll_connection_test)
+
+    def _test_connection_thread(self, values):
+        try:
+            resp = requests.post(f"{self._api_base}/providers/test", json=values, timeout=35)
+            if resp.status_code >= 400:
+                try:
+                    detail = resp.json().get("detail", resp.text)
+                except ValueError:
+                    detail = resp.text
+                raise requests.exceptions.RequestException(detail)
+            self._test_result = resp.json().get("message", "连接成功")
+        except Exception as exc:
+            self._test_error = str(exc)
+
+    def _poll_connection_test(self):
+        if self._test_thread and self._test_thread.is_alive():
+            self._win.after(120, self._poll_connection_test)
+            return
+        self._test_button.config(state=tk.NORMAL, text="测试连接")
+        if self._test_error:
+            messagebox.showerror("连接测试失败", self._test_error, parent=self._win)
+        else:
+            messagebox.showinfo("连接测试", self._test_result or "连接成功", parent=self._win)
 
     def _clear_placeholder(self, entry):
         if entry.get() == "留空则保持不变":

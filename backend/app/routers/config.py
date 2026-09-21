@@ -1,16 +1,31 @@
 """AI 提供商配置 REST API"""
 
+import asyncio
+
 from fastapi import APIRouter, HTTPException
+from openai import OpenAI
 
 from app.schemas import (
     ProviderCreate,
     ProviderUpdate,
     ProviderResponse,
+    ProviderTestRequest,
+    ProviderTestResponse,
     ConfigStatus,
 )
 from app.utils.config_manager import get_config_manager
 
 router = APIRouter()
+
+
+def _test_provider_connection(api_key: str, base_url: str, model: str) -> None:
+    client = OpenAI(api_key=api_key, base_url=base_url.rstrip("/"), timeout=25)
+    client.chat.completions.create(
+        model=model,
+        messages=[{"role": "user", "content": "只回复 OK"}],
+        max_tokens=8,
+        temperature=0,
+    )
 
 
 def _require_provider(provider_id: str):
@@ -43,6 +58,36 @@ def create_provider(body: ProviderCreate):
         base_url=body.base_url,
         model=body.model,
     )
+
+
+@router.post(
+    "/providers/test",
+    response_model=ProviderTestResponse,
+    tags=["AI 配置"],
+)
+async def test_provider(body: ProviderTestRequest):
+    """使用表单内容测试连接，不保存 API Key。"""
+    api_key = (body.api_key or "").strip()
+    if not api_key and body.provider_id:
+        provider = get_config_manager().get_provider(body.provider_id, mask=False)
+        if provider:
+            api_key = provider.get("api_key", "")
+    if not api_key:
+        raise HTTPException(status_code=400, detail="请输入 API Key 后再测试")
+    try:
+        await asyncio.to_thread(
+            _test_provider_connection, api_key, body.base_url.strip(), body.model.strip()
+        )
+    except Exception as exc:
+        message = str(exc)
+        if "401" in message or "api key" in message.lower() or "authentication" in message.lower():
+            detail = "鉴权失败：API Key 无效，或 Key 与服务地域/Base URL 不匹配"
+        elif "model" in message.lower() and ("not" in message.lower() or "invalid" in message.lower()):
+            detail = f"模型不可用：请检查模型名称“{body.model}”"
+        else:
+            detail = f"连接失败：{message[:500]}"
+        raise HTTPException(status_code=400, detail=detail) from exc
+    return {"ok": True, "message": "连接成功，API Key、Base URL 和模型均可用"}
 
 
 @router.put("/providers/{provider_id}", response_model=ProviderResponse, tags=["AI 配置"])
