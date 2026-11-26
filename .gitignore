@@ -3,6 +3,7 @@
 
 # Python cache
 __pycache__/
+.pytest_cache/
 *.py[cod]
 *$py.class
 *.so
@@ -20,6 +21,7 @@ uploads/
 
 # AI provider config + database (contains user data / API keys)
 backend/configs.json
+desktop/preferences.json
 *.db
 *.log
 
