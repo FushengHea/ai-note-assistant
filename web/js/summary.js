@@ -63,6 +63,16 @@ function section(icon, title, bodyHtml) {
     </div>`;
 }
 
+export function renderExtractionWarnings(warnings) {
+  if (!Array.isArray(warnings) || !warnings.length) return '';
+  const items = warnings.map(warning => `<li>${escapeHtml(String(warning))}</li>`).join('');
+  return `
+    <div class="error-box" style="margin:12px 0;">
+      <strong>资料提取提示</strong>
+      <ul>${items}</ul>
+    </div>`;
+}
+
 /**
  * 解析笔记的 summary 字段（JSON 字符串）。
  * 返回 { ok: true, data } 或 { ok: false, raw }。
@@ -79,7 +89,7 @@ export function parseSummary(summaryStr) {
   return { ok: false, raw: s };
 }
 
-// 后端对可重试的失败会以 HTTP 200 返回错误文案（而非错误码），需按内容识别
+// 兼容仍以 HTTP 200 返回错误文案的旧版后端
 const SUMMARY_FAILURE_PREFIXES = ['文本总结失败', 'JSON 解析失败', '未配置 AI 提供商'];
 
 /** 判断总结结果是否实际是失败信息（成功时返回 null，失败时返回错误文案） */
@@ -95,6 +105,8 @@ export function summaryFailureText(data) {
 export function renderSummaryHtml(data) {
   const d = data || {};
   const parts = [];
+  const warnings = renderExtractionWarnings(d.extraction_warnings);
+  if (warnings) parts.push(warnings);
 
   if (hasContent(d.summary)) {
     parts.push(section('📝', '总结', renderMarkdown(String(d.summary))));

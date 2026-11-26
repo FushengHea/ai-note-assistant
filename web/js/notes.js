@@ -351,20 +351,15 @@ async function resummarizeCurrentNote() {
   try {
     const summaryData = await api.summarize(content, providerId, summarizeAbort.signal);
 
-    // 后端对可重试失败以 200 + 错误文案返回，识别后不落库，提供重试
+    // 兼容旧版后端的错误文案
     const failure = summaryFailureText(summaryData);
-    if (failure) {
-      els.panelSummary.innerHTML = `
-        <div class="error-box">${escapeHtml(failure)}</div>
-        <div style="margin-top:12px;">
-          <button type="button" class="btn ghost small" data-role="retry-summarize">重试</button>
-        </div>`;
-      els.panelSummary.querySelector('[data-role="retry-summarize"]')
-        .addEventListener('click', resummarizeCurrentNote);
-      return;
-    }
+    if (failure) throw new Error(failure);
 
-    const summaryStr = JSON.stringify(summaryData);
+    const previous = parseSummary(note.summary);
+    const extractionWarnings = previous.ok ? previous.data.extraction_warnings : null;
+    const summaryStr = JSON.stringify(extractionWarnings?.length
+      ? { ...summaryData, extraction_warnings: extractionWarnings }
+      : summaryData);
     const updated = await api.updateNote(note.id, { summary: summaryStr });
 
     const idx = store.state.notes.findIndex(n => n.id === note.id);

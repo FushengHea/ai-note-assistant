@@ -4,13 +4,13 @@ import logging
 from typing import Optional
 from fastapi import APIRouter, UploadFile, File, HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 from app.utils.file_extractor import FileExtractor
-from app.utils.ai_summarizer import AISummarizer
+from app.utils.ai_summarizer import AISummarizer, SummaryGenerationError
 from app.utils.word_generator import WordGenerator
 from app.utils.config_manager import get_config_manager
 import os
-import shutil
+import tempfile
 import io
 import urllib.parse
 
@@ -64,8 +64,17 @@ class SummarizeRequest(BaseModel):
     provider_id: Optional[str] = None  # 不传则使用当前活跃的 AI
 
 class GenerateDocxRequest(BaseModel):
-    summary_data: dict
+    summary_data: dict | None = None
+    note_text: str | None = None
     filename: str = "summary.docx"
+
+    @model_validator(mode="after")
+    def validate_content(self):
+        if (self.summary_data is None) == (self.note_text is None):
+            raise ValueError("请提供笔记正文或结构化摘要中的一项")
+        if self.note_text is not None and not self.note_text.strip():
+            raise ValueError("笔记正文不能为空")
+        return self
 
 ALLOWED_EXTENSIONS = {
     "pptx", "pdf", "doc", "docx", "txt",
@@ -77,6 +86,21 @@ def _get_ext(filename: str) -> str:
     return filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
 
 
+def _extract_upload(content: bytes, extension: str, warnings: list[str]) -> str:
+    file_path = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=UPLOAD_DIR, suffix=f".{extension}", delete=False) as buffer:
+            file_path = buffer.name
+            buffer.write(content)
+        return FileExtractor.extract_text(file_path, warnings=warnings)
+    finally:
+        if file_path is not None:
+            try:
+                os.remove(file_path)
+            except OSError:
+                logger.warning("无法删除临时上传文件: %s", file_path)
+
+
 @router.post("/upload")
 async def upload_file(file: UploadFile = File(...)):
     """上传文件并提取文本
@@ -86,10 +110,11 @@ async def upload_file(file: UploadFile = File(...)):
     - 仅支持常见文档和图片格式
     - 提取完成后自动删除临时文件
     """
-    if _get_ext(file.filename) not in ALLOWED_EXTENSIONS:
+    extension = _get_ext(file.filename or "")
+    if extension not in ALLOWED_EXTENSIONS:
         raise HTTPException(
             status_code=400,
-            detail=f"不支持的文件类型：.{_get_ext(file.filename)}",
+            detail=f"不支持的文件类型：.{extension}",
         )
 
     # 先读内容，同时检查大小
@@ -100,29 +125,19 @@ async def upload_file(file: UploadFile = File(...)):
             detail=f"文件过大（{len(content) / (1024*1024):.1f} MB）。最大支持 {MAX_FILE_SIZE // (1024*1024)} MB。",
         )
 
-    # 写入临时文件
-    file_path = os.path.join(UPLOAD_DIR, file.filename)
+    warnings: list[str] = []
     try:
-        with open(file_path, "wb") as buffer:
-            buffer.write(content)
-
-        text = FileExtractor.extract_text(file_path)
-        if not text or not text.strip():
-            raise HTTPException(status_code=400, detail="文件内容为空，无法进行总结")
-
-    except HTTPException:
-        raise
+        if extension == "doc":
+            # 旧版 DOC 依赖 Word COM，保留原有调用线程。
+            text = _extract_upload(content, extension, warnings)
+        else:
+            text = await asyncio.to_thread(_extract_upload, content, extension, warnings)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"文本提取失败: {str(e)}")
-    finally:
-        # 提取完成后立刻删除临时文件
-        try:
-            if os.path.exists(file_path):
-                os.remove(file_path)
-        except Exception:
-            pass
 
-    return {"filename": file.filename, "text": text}
+    if not text or not text.strip():
+        raise HTTPException(status_code=400, detail="文件内容为空，无法进行总结")
+    return {"filename": file.filename, "text": text, "extraction_warnings": warnings}
 
 @router.post("/summarize")
 async def summarize_text(request: SummarizeRequest):
@@ -133,6 +148,10 @@ async def summarize_text(request: SummarizeRequest):
         summary = await asyncio.to_thread(
             summarizer.summarize_text, request.text, request.provider_id
         )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    except SummaryGenerationError as e:
+        raise HTTPException(status_code=502, detail=str(e)) from e
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"总结失败: {str(e)}")
 
@@ -140,10 +159,13 @@ async def summarize_text(request: SummarizeRequest):
 
 @router.post("/generate-docx")
 async def generate_docx(request: GenerateDocxRequest):
-    """生成带颜色的 Word 文档并返回下载内容"""
+    """将编辑后的笔记或结构化摘要导出为 Word 文档。"""
     try:
         output_buffer = io.BytesIO()
-        WordGenerator.generate_colored_docx(request.summary_data, output_buffer)
+        if request.note_text is not None:
+            WordGenerator.generate_note_docx(request.note_text, output_buffer)
+        else:
+            WordGenerator.generate_colored_docx(request.summary_data, output_buffer)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"文档生成失败: {str(e)}")
 

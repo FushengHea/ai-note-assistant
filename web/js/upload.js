@@ -4,7 +4,7 @@
 
 import { api } from './api.js';
 import { store } from './store.js';
-import { renderSummaryHtml, summaryFailureText } from './summary.js';
+import { renderExtractionWarnings, renderSummaryHtml, summaryFailureText } from './summary.js';
 import { openModal, toast, escapeHtml, fmtSize } from './ui.js';
 
 const ALLOWED_EXTENSIONS = [
@@ -22,7 +22,7 @@ export function openUploadModal() {
     onClose: () => { if (abortCtrl) abortCtrl.abort(); },
   });
 
-  const ctx = { el, close, file: null, text: '', summaryData: null };
+  const ctx = { el, close, file: null, text: '', extractionWarnings: [], summaryData: null };
   renderStepSelect(ctx);
 }
 
@@ -108,6 +108,7 @@ function renderStepExtracting(ctx) {
   api.upload(ctx.file)
     .then((data) => {
       ctx.text = data.text || '';
+      ctx.extractionWarnings = data.extraction_warnings || [];
       renderStepExtracted(ctx);
     })
     .catch((err) => renderStepError(ctx, `文本提取失败：${err.message}`, () => renderStepSelect(ctx)));
@@ -125,6 +126,7 @@ function renderStepExtracted(ctx) {
       <span><div class="fc-name">${escapeHtml(ctx.file.name)}</div>
       <div class="fc-size">共提取 ${ctx.text.length} 个字符</div></span>
     </div>
+    ${renderExtractionWarnings(ctx.extractionWarnings)}
     <div class="extract-preview" style="margin-top:12px;">${escapeHtml(ctx.text)}</div>
     ${providerLabel ? '' : `
       <div class="error-box" style="margin-top:12px;">
@@ -171,12 +173,12 @@ function renderStepSummarizing(ctx) {
 
   api.summarize(ctx.text, store.state.activeProviderId, abortCtrl.signal)
     .then((summaryData) => {
-      ctx.summaryData = summaryData;
+      ctx.summaryData = { ...summaryData, extraction_warnings: ctx.extractionWarnings };
       renderStepSummaryDone(ctx);
     })
     .catch((err) => {
       if (err.aborted) renderStepExtracted(ctx);
-      else renderStepError(ctx, `AI 总结失败：${err.message}`, () => renderStepExtracted(ctx));
+      else renderStepError(ctx, `AI 总结失败：${err.message}`, () => renderStepSummarizing(ctx));
     })
     .finally(() => {
       clearInterval(timer);

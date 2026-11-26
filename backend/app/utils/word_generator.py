@@ -16,6 +16,32 @@ except Exception:
 
 class WordGenerator:
     @staticmethod
+    def generate_note_docx(note_text: str, output_path: Union[str, io.BytesIO]):
+        """按编辑器中的正文顺序导出笔记。"""
+        doc = Document()
+        lines = [""]
+        # 按换行分段，但保留跨行的块公式，以便交给现有公式渲染器。
+        for segment in re.split(r"(\$\$[\s\S]*?\$\$|\r\n|\n|\r)", note_text):
+            if segment in ("\r\n", "\n", "\r"):
+                lines.append("")
+            else:
+                lines[-1] += segment
+
+        for line in lines:
+            heading = re.match(r"^(#{1,6})[ \t]+", line)
+            if heading:
+                paragraph = doc.add_heading("", level=len(heading.group(1)))
+                line = line[heading.end():]
+            elif line.startswith("- "):
+                paragraph = doc.add_paragraph(style="List Bullet")
+                line = line[2:]
+            else:
+                paragraph = doc.add_paragraph()
+            WordGenerator._append_text_with_formula_images(paragraph, line)
+
+        doc.save(output_path)
+
+    @staticmethod
     def generate_colored_docx(summary_data: Dict[str, Any], output_path: Union[str, io.BytesIO]):
         """生成带颜色的 Word 文档"""
         doc = Document()
@@ -41,6 +67,12 @@ class WordGenerator:
         pitfalls = summary_data.get('pitfalls', [])
         for pitfall in pitfalls:
             WordGenerator._add_rich_text_paragraph(doc, pitfall, text_color=RGBColor(255, 215, 0))
+
+        warnings = summary_data.get("extraction_warnings")
+        if isinstance(warnings, list) and warnings:
+            doc.add_heading("资料提取提示", level=1)
+            for warning in warnings:
+                doc.add_paragraph(WordGenerator._sanitize_xml_text(warning), style="List Bullet")
 
         doc.save(output_path)
 
