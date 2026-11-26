@@ -2,6 +2,7 @@
 
 import json
 import time
+from unittest.mock import Mock
 
 import pytest
 import requests
@@ -48,23 +49,18 @@ class TestUpload:
 # ═══════════════════════════════════════════════════════════
 
 class TestSummarize:
-    def test_summarize_short_text_no_provider(self, api):
-        """短文本、无提供商 → 应返回提示信息"""
-        resp = requests.post(
-            f"{api}/summarize",
-            json={"text": "短", "provider_id": None},
-        )
-        assert resp.status_code == 200
-        data = resp.json()
-        # 未配置 AI 时应返回提示
-        assert "summary" in data
+    @pytest.mark.parametrize("text", ["短", ""])
+    def test_summarize_short_text(self, api, text):
+        resp = requests.post(f"{api}/summarize", json={"text": text})
+        assert resp.status_code == 400
+        assert "过短" in resp.json()["detail"]
 
-    def test_summarize_empty_text(self, api):
-        resp = requests.post(
-            f"{api}/summarize",
-            json={"text": "", "provider_id": None},
-        )
-        assert resp.status_code == 200
+    def test_summarize_no_provider(self, api, monkeypatch):
+        from app.routers.upload import get_summarizer
+        monkeypatch.setattr(get_summarizer()._config, "get_active_provider_id", lambda: None)
+        resp = requests.post(f"{api}/summarize", json={"text": "测试内容" * 50})
+        assert resp.status_code == 400
+        assert "未配置" in resp.json()["detail"]
 
     def test_summarize_with_nonexistent_provider(self, api):
         """不存在的提供商 → 返回错误"""
@@ -72,7 +68,65 @@ class TestSummarize:
             f"{api}/summarize",
             json={"text": "测试内容" * 50, "provider_id": "nonexistent"},
         )
-        assert resp.status_code == 500
+        assert resp.status_code == 400
+
+    @pytest.fixture
+    def completions(self, monkeypatch):
+        from app.routers import upload
+        from app.utils import ai_summarizer
+
+        client = Mock()
+        summarizer = ai_summarizer.AISummarizer(Mock())
+        monkeypatch.setattr(summarizer, "_get_client", lambda _: (client, "test-model"))
+        monkeypatch.setattr(upload, "_summarizer", summarizer)
+        monkeypatch.setattr(ai_summarizer, "RETRY_DELAY", 0)
+        return client.chat.completions.create
+
+    @staticmethod
+    def reply(content):
+        response = Mock()
+        response.choices = [Mock()]
+        response.choices[0].message.content = content
+        return response
+
+    @pytest.mark.parametrize("invalid", ["invalid JSON", "{}", '{"summary":"  "}', None])
+    def test_retry_after_failure_then_cache_success(self, api, completions, invalid):
+        body = {"text": "复习笔记" * 20, "provider_id": "test"}
+        completions.side_effect = [self.reply(invalid)] * 3 + [self.reply('{"summary":"已恢复"}')]
+        failed = requests.post(f"{api}/summarize", json=body)
+        assert failed.status_code == 502
+        assert "summary" not in failed.json()
+        assert completions.call_count == 3
+
+        for _ in range(2):
+            result = requests.post(f"{api}/summarize", json=body)
+            assert result.status_code == 200
+            assert result.json()["summary"] == "已恢复"
+        assert completions.call_count == 4
+
+    def test_failed_middle_chunk_stops_before_merge(self, api, completions):
+        body = {"text": "甲" * 3000 + "乙" * 3000 + "丙" * 100, "provider_id": "test"}
+        completions.side_effect = [self.reply('{"summary":"第一段"}')] + [self.reply("invalid")] * 3
+        failed = requests.post(f"{api}/summarize", json=body)
+        assert failed.status_code == 502
+        assert "第 2/3 段失败" in failed.json()["detail"]
+        assert completions.call_count == 4
+        for call in completions.call_args_list[1:]:
+            assert "乙" * 3000 in call.kwargs["messages"][-1]["content"]
+
+    def test_retry_failed_chunk_then_report_merge_failure(self, api, completions):
+        body = {"text": "甲" * 3200, "provider_id": "test"}
+        ok = self.reply('{"summary":"段落摘要"}')
+        completions.side_effect = [ok, self.reply("invalid"), ok] + [ConnectionError("离线")] * 3
+        failed = requests.post(f"{api}/summarize", json=body)
+        assert failed.status_code == 502
+        assert "全文汇总失败" in failed.json()["detail"]
+        assert completions.call_count == 6
+
+        completions.side_effect = [ok, ok, self.reply('{"summary":"全文摘要"}')]
+        result = requests.post(f"{api}/summarize", json=body)
+        assert result.status_code == 200
+        assert result.json()["summary"] == "全文摘要"
 
 
 # ═══════════════════════════════════════════════════════════
@@ -172,6 +226,22 @@ class TestKnowledgeBases:
                 )
             assert upload.status_code == 201
             assert upload.json()["filename"] == "knowledge.txt"
+            document_id = upload.json()["id"]
+
+            content = requests.get(f"{api}/knowledge-documents/{document_id}/content")
+            assert content.status_code == 200
+            assert content.json()["filename"] == "knowledge.txt"
+            assert content.json()["content"]
+
+            invalid_scope = requests.post(
+                f"{api}/questions",
+                json={
+                    "question": "测试资料范围",
+                    "knowledge_base_id": base_id,
+                    "document_ids": [document_id + 999999],
+                },
+            )
+            assert invalid_scope.status_code == 400
 
             listed = requests.get(f"{api}/knowledge-bases")
             assert listed.status_code == 200

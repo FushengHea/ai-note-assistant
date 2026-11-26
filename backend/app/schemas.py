@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from typing import Optional
 from datetime import datetime
 
@@ -90,6 +90,10 @@ class KnowledgeDocument(BaseModel):
     knowledge_base_id: int
     filename: str
     size: int
+    status: str = "ready"
+    error: Optional[str] = None
+    extraction_warnings: list[str] = Field(default_factory=list)
+    indexed_at: Optional[datetime] = None
     created_at: datetime
 
     class Config:
@@ -108,12 +112,67 @@ class KnowledgeBase(BaseModel):
         from_attributes = True
 
 
+class CourseSummaryRequest(BaseModel):
+    document_ids: list[int] = Field(min_length=1)
+    provider_id: str | None = None
+
+
 class QuestionRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=2000)
     knowledge_base_id: Optional[int] = None
+    document_ids: Optional[list[int]] = None
     provider_id: Optional[str] = None
+    conversation_id: Optional[int] = None
+
+
+class Citation(BaseModel):
+    document_id: int
+    filename: str
+    page_number: Optional[int] = None
+    chunk_index: int
+    excerpt: str
+
+
+class CourseCitation(Citation):
+    id: str
+
+
+class CourseSummaryResponse(BaseModel):
+    model_config = ConfigDict(protected_namespaces=("model_dump", "model_validate"))
+
+    summary: str
+    knowledge_points: list[str]
+    highlights: list[str]
+    pitfalls: list[str]
+    model_supplements: list[str]
+    citations: list[CourseCitation]
+    extraction_warnings: list[str]
 
 
 class QuestionResponse(BaseModel):
     answer: str
     sources: list[str]
+    citations: list[Citation] = Field(default_factory=list)
+    conversation_id: int
+
+
+class ChatMessage(BaseModel):
+    id: int
+    role: str
+    content: str
+    citations: list[Citation] = Field(default_factory=list)
+    created_at: datetime
+
+
+class Conversation(BaseModel):
+    id: int
+    knowledge_base_id: Optional[int] = None
+    title: str
+    created_at: datetime
+    updated_at: datetime
+    messages: list[ChatMessage] = Field(default_factory=list)
+
+
+class ConversationCreate(BaseModel):
+    knowledge_base_id: Optional[int] = None
+    title: str = Field(default="新会话", min_length=1, max_length=200)

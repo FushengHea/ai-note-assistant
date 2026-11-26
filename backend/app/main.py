@@ -5,7 +5,7 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from app.database import engine, Base
+from app.database import engine, Base, migrate_schema
 from app.routers import upload, notes, config, knowledge
 
 # ── 日志配置 ────────────────────────────────────────────
@@ -30,6 +30,7 @@ logger.info("AI 笔记助手启动 — 日志级别: %s", "DEBUG" if LOG_LEVEL =
 
 # 启动时自动建表
 Base.metadata.create_all(bind=engine)
+migrate_schema()
 
 app = FastAPI(title="AI 笔记助手", description="AI 笔记助手后端 API", version="1.0.0")
 
