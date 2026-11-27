@@ -120,6 +120,29 @@ export function renderSummaryHtml(data) {
   if (hasContent(d.pitfalls)) {
     parts.push(section('⚠️', '易错点', structureToHtml(d.pitfalls)));
   }
+  if (hasContent(d.model_supplements)) {
+    parts.push(section('💡', 'AI 补充建议', structureToHtml(d.model_supplements)));
+  }
+  if (Array.isArray(d.tables) && d.tables.length) {
+    const tables = d.tables.map(table => {
+      const [header, ...rows] = table.rows;
+      const headings = header.map(cell => `<th scope="col">${escapeHtml(cell)}</th>`).join('');
+      const body = rows.map(row => `<tr>${row.map(cell => `<td>${escapeHtml(cell)}</td>`).join('')}</tr>`).join('');
+      return `<div class="summary-table-wrap"><table class="summary-table">
+        <caption>来源 [${escapeHtml(table.source_id)}]</caption>
+        <thead><tr>${headings}</tr></thead><tbody>${body}</tbody>
+      </table></div>`;
+    }).join('');
+    parts.push(section('▦', '原文表格', tables));
+  }
+  if (Array.isArray(d.citations) && d.citations.length) {
+    const sources = d.citations.map(item => {
+      const unit = item.filename.toLowerCase().endsWith('.pptx') ? '张幻灯片' : '页';
+      const position = item.page_number ? `第 ${item.page_number} ${unit}` : `片段 ${item.chunk_index + 1}`;
+      return `<li>[${escapeHtml(item.id)}] ${escapeHtml(item.filename)} · ${escapeHtml(position)}</li>`;
+    }).join('');
+    parts.push(section('📎', '引用来源', `<ul>${sources}</ul>`));
+  }
 
   return parts.join('') || '<div class="summary-hint">（总结内容为空）</div>';
 }

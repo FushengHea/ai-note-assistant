@@ -22,6 +22,7 @@ from app.routers.upload import ALLOWED_EXTENSIONS, MAX_FILE_SIZE, get_summarizer
 from app.utils.ai_summarizer import SummaryGenerationError
 from app.utils.config_manager import get_config_manager
 from app.utils.file_extractor import FileExtractor
+from app.utils.note_markup import NoteSources, split_sections
 
 try:
     import fitz
@@ -55,23 +56,6 @@ def _document_or_404(db: Session, document_id: int) -> models.KnowledgeDocument:
     return item
 
 
-def _split_sections(sections: list[tuple[int | None, str]]) -> list[dict]:
-    result = []
-    chunk_index = 0
-    for page_number, text in sections:
-        clean = text.strip()
-        for start in range(0, len(clean), 1200):
-            chunk = clean[start:start + 1400].strip()
-            if chunk:
-                result.append({
-                    "chunk_index": chunk_index,
-                    "page_number": page_number,
-                    "content": chunk,
-                })
-                chunk_index += 1
-    return result
-
-
 def _index_document(
     db: Session, document: models.KnowledgeDocument, *, only_if_stale: bool = False
 ) -> None:
@@ -82,7 +66,7 @@ def _index_document(
             return
         warnings: list[str] = []
         sections = FileExtractor.extract_sections(document.stored_path, warnings=warnings)
-        chunks = _split_sections(sections)
+        chunks = split_sections(sections)
         if not chunks:
             raise ValueError("未提取到可索引文本")
         document.content = "\n\n".join(text for _, text in sections)
@@ -321,7 +305,7 @@ def _terms(question: str) -> list[str]:
 def _ensure_chunks(db: Session, document: models.KnowledgeDocument) -> None:
     if document.chunks or not document.content.strip():
         return
-    for chunk in _split_sections([(None, document.content)]):
+    for chunk in split_sections([(None, document.content)]):
         document.chunks.append(models.KnowledgeChunk(**chunk))
     document.status = "ready"
     document.indexed_at = document.indexed_at or document.created_at
@@ -330,13 +314,14 @@ def _ensure_chunks(db: Session, document: models.KnowledgeDocument) -> None:
 
 @router.post("/knowledge-bases/{base_id}/summarize", response_model=schemas.CourseSummaryResponse)
 def summarize_course(base_id: int, payload: schemas.CourseSummaryRequest, db: Session = Depends(get_db)):
-    documents = {item.id: item for item in _base_or_404(db, base_id).documents}
+    course = _base_or_404(db, base_id)
+    course_title = course.name
+    documents = {item.id: item for item in course.documents}
     document_ids = list(dict.fromkeys(payload.document_ids))
     if any(document_id not in documents for document_id in document_ids):
         raise HTTPException(status_code=400, detail="部分所选资料不属于当前课程")
 
-    sources = []
-    citations = []
+    sources = NoteSources()
     warnings = []
     for document_id in document_ids:
         document = documents[document_id]
@@ -360,37 +345,28 @@ def summarize_course(base_id: int, payload: schemas.CourseSummaryRequest, db: Se
         if not any(chunk.content.strip() for chunk in chunks):
             raise HTTPException(status_code=400, detail=f"《{document.filename}》没有可用于生成摘要的正文。")
         warnings.extend(f"{document.filename}：{message}" for message in document.extraction_warnings)
-        for chunk in chunks:
-            if not chunk.content.strip():
-                continue
-            source_id = f"S{len(sources) + 1}"
-            if chunk.page_number is None:
-                location = f"片段 {chunk.chunk_index + 1}"
-            elif suffix == ".pptx":
-                location = f"第 {chunk.page_number} 张幻灯片"
-            else:
-                location = f"第 {chunk.page_number} 页"
-            sources.append((source_id, f"[{source_id}] {document.filename}，{location}\n{chunk.content}"))
-            citations.append({
-                "id": source_id,
-                "document_id": document.id,
-                "filename": document.filename,
-                "page_number": chunk.page_number,
-                "chunk_index": chunk.chunk_index,
-                "excerpt": chunk.content[:280],
-            })
+        table_rows = []
+        if Path(document.stored_path).is_file():
+            try:
+                table_rows = FileExtractor.extract_tables(document.stored_path)
+            except Exception:
+                warnings.append(f"{document.filename}：无法读取原文表格。")
+        elif suffix in (".pptx", ".docx") and document.extraction_version >= EXTRACTION_VERSION:
+            warnings.append(f"{document.filename}：原文件缺失，无法附上原文表格。")
+        chunk_data = (
+            {"chunk_index": chunk.chunk_index, "page_number": chunk.page_number, "content": chunk.content}
+            for chunk in chunks
+        )
+        sources.add_document(document.filename, chunk_data, table_rows, document.id)
 
+    title = documents[document_ids[0]].filename if len(document_ids) == 1 else course_title
     db.close()
     try:
-        result = get_summarizer().summarize_course(sources, payload.provider_id)
+        return sources.summarize(get_summarizer(), payload.provider_id, warnings, title)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except SummaryGenerationError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    cited_ids = result.pop("citation_ids")
-    result["citations"] = [citation for citation in citations if citation["id"] in cited_ids]
-    result["extraction_warnings"] = warnings
-    return result
 
 
 def _retrieve(db: Session, documents: list[models.KnowledgeDocument], question: str):

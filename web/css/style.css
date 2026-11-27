@@ -432,6 +432,10 @@ body {
 }
 
 .summary-section { margin-bottom: 22px; }
+.summary-table-wrap { overflow-x: auto; margin-bottom: 12px; }
+.summary-table { width: 100%; border-collapse: collapse; }
+.summary-table caption { text-align: left; margin-bottom: 5px; }
+.summary-table th, .summary-table td { border: 1px solid var(--border); padding: 5px 10px; }
 
 .summary-section-title {
   display: flex;

@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app import models, schemas
 from app.routers import knowledge
+from app.routers import upload
 from app.utils import ai_summarizer
 
 
@@ -100,6 +101,24 @@ def test_merge_cannot_invent_source_or_use_unseen_ids(db, model):
     assert model.call_count == 6
     assert [c["id"] for c in result["citations"]] == ["S5"]
     assert result["citations"][0]["excerpt"] == "原文片段 5"
+
+
+def test_local_upload_summary_preserves_page_citations_and_table(model, monkeypatch):
+    monkeypatch.setattr(upload, "get_summarizer", knowledge.get_summarizer)
+    model.return_value = reply("S3", text="当编号 2 和 1 同时有效时，优先编码器输出 10。")
+    request = upload.DocumentSummaryRequest(
+        filename="数字逻辑.pptx",
+        sections=[(1, "编码器定义"), (2, "真值表"), (3, "优先编码器选择编号 2，输出 10。")],
+        tables=[(2, [["D", "Y"], ["1", "1"]])],
+        provider_id="mock",
+        extraction_warnings=[],
+    )
+    result = upload.summarize_document(request)
+    assert [citation["page_number"] for citation in result["citations"]] == [3, 2]
+    assert result["citations"][0]["document_id"] is None
+    assert result["tables"] == [{"source_id": "S4", "rows": [["D", "Y"], ["1", "1"]]}]
+    assert "# 数字逻辑" in result["note_text"]
+    assert "[S3] 数字逻辑.pptx · 第 3 张幻灯片" in result["note_text"]
 
 
 def test_legacy_file_is_reindexed_with_warnings_once(db, model, monkeypatch, tmp_path):

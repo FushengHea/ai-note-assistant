@@ -109,6 +109,8 @@ function renderStepExtracting(ctx) {
     .then((data) => {
       ctx.text = data.text || '';
       ctx.extractionWarnings = data.extraction_warnings || [];
+      const { filename, sections, tables, extraction_warnings } = data;
+      ctx.material = { filename, sections, tables, extraction_warnings };
       renderStepExtracted(ctx);
     })
     .catch((err) => renderStepError(ctx, `文本提取失败：${err.message}`, () => renderStepSelect(ctx)));
@@ -171,7 +173,7 @@ function renderStepSummarizing(ctx) {
     if (el) el.textContent = `已用时 ${Math.floor((Date.now() - startedAt) / 1000)} 秒`;
   }, 1000);
 
-  api.summarize(ctx.text, store.state.activeProviderId, abortCtrl.signal)
+  api.summarizeDocument(ctx.material, store.state.activeProviderId, abortCtrl.signal)
     .then((summaryData) => {
       ctx.summaryData = { ...summaryData, extraction_warnings: ctx.extractionWarnings };
       renderStepSummaryDone(ctx);

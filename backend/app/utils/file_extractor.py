@@ -134,6 +134,38 @@ class _LocalOCR:
 
 
 class FileExtractor:
+    @staticmethod
+    def _slide_shapes(shapes):
+        for shape in shapes:
+            if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
+                yield from FileExtractor._slide_shapes(shape.shapes)
+            else:
+                yield shape
+
+    @staticmethod
+    def _slide_table_rows(table):
+        return [
+            ["" if cell.is_spanned else cell.text for cell in row.cells]
+            for row in table.rows
+        ]
+
+    @classmethod
+    def extract_tables(cls, file_path) -> list[tuple[int | None, list[list[str]]]]:
+        """读取原生表格的网格，供导出使用。"""
+        suffix = Path(file_path).suffix.lower()
+        if suffix == ".pptx":
+            return [
+                (index, cls._slide_table_rows(shape.table))
+                for index, slide in enumerate(Presentation(file_path).slides, 1)
+                for shape in cls._slide_shapes(slide.shapes) if shape.has_table
+            ]
+        if suffix == ".docx":
+            return [
+                (None, [[cell.text for cell in row.cells] for row in table.rows])
+                for table in Document(file_path).tables
+            ]
+        return []
+
     @classmethod
     def extract_sections(
         cls, file_path: str, *, warnings: list[str] | None = None
@@ -160,16 +192,11 @@ class FileExtractor:
         presentation = Presentation(file_path)
 
         def shape_text(shapes, location: str):
-            for shape in shapes:
-                if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
-                    yield from shape_text(shape.shapes, location)
-                elif shape.has_table:
+            for shape in FileExtractor._slide_shapes(shapes):
+                if shape.has_table:
                     rows = []
-                    for row in shape.table.rows:
-                        cells = [
-                            "" if cell.is_spanned else " ".join(cell.text.split())
-                            for cell in row.cells
-                        ]
+                    for row in FileExtractor._slide_table_rows(shape.table):
+                        cells = [" ".join(cell.split()) for cell in row]
                         if any(cells):
                             rows.append("\t".join(cells))
                     yield "\n".join(rows)

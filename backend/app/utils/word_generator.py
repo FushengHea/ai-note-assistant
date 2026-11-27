@@ -1,243 +1,288 @@
-from docx import Document
-from docx.shared import RGBColor, Pt
-from typing import Any, Dict, Union
-import io
-import logging
-import re
+"""从当前笔记正文生成排版一致的 Word 文档。"""
 
-logger = logging.getLogger(__name__)
+import re
+from io import BytesIO
+
+from docx import Document
+from docx.enum.style import WD_STYLE_TYPE
+from docx.enum.table import WD_TABLE_ALIGNMENT, WD_CELL_VERTICAL_ALIGNMENT
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from docx.shared import Cm, Pt, RGBColor
+
+from app.utils.note_markup import format_note
+from app.utils.word_math import editable_math
 
 try:
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-except Exception:
-    plt = None
+    from matplotlib.mathtext import math_to_image
+except ImportError:
+    math_to_image = None
+
+
+FONT = "Microsoft YaHei"
+HEADING = re.compile(r"^(#{1,6})[ \t]+(.+)$")
+LIST_ITEM = re.compile(r"^([ \t]*)([-+*]|\d+[.)])[ \t]+(.+)$")
+SOURCE_REFERENCE = re.compile(r"\[(S\d+)\]")
+SOURCE_LIST_HEADINGS = {"来源", "引用来源", "资料来源", "参考资料"}
+INLINE_TEXT = re.compile(r"(\$\$[\s\S]+?\$\$|\$[^$\n]+\$|\[S\d+\]|\x60[^\x60\n]+\x60|\*\*[^*\n]+\*\*)")
+
+
+def _element(name, **attributes):
+    element = OxmlElement(name)
+    for key, value in attributes.items():
+        element.set(qn(key.replace("_", ":")), value)
+    return element
+
+
+def _set_style_font(style, size):
+    style.font.name = FONT
+    style.font.size = Pt(size)
+    style.font.color.rgb = RGBColor.from_string("000000")
+    properties = style.element.get_or_add_rPr()
+    fonts = properties.rFonts
+    for key in list(fonts.attrib):
+        del fonts.attrib[key]
+    for name in ("ascii", "hAnsi", "eastAsia", "cs"):
+        fonts.set(qn(f"w:{name}"), FONT)
+    properties.append(_element("w:lang", w_val="zh-CN", w_eastAsia="zh-CN"))
+    color = properties.find(qn("w:color"))
+    for key in ("themeColor", "themeShade", "themeTint"):
+        color.attrib.pop(qn(f"w:{key}"), None)
+
+
+def _new_document():
+    doc = Document()
+    section = doc.sections[0]
+    section.page_width, section.page_height = Cm(21), Cm(29.7)
+    section.top_margin = section.bottom_margin = Cm(2.1)
+    section.left_margin = section.right_margin = Cm(2.25)
+
+    normal = doc.styles["Normal"]
+    _set_style_font(normal, 10.5)
+    normal.paragraph_format.line_spacing = 1.27
+    normal.paragraph_format.space_after = Pt(5)
+    title = doc.styles["Title"]
+    _set_style_font(title, 23)
+    title.font.bold = True
+    title.paragraph_format.space_after = Pt(13)
+    title.paragraph_format.keep_with_next = True
+    border = title.element.get_or_add_pPr().find(qn("w:pBdr"))
+    if border is not None:
+        border.getparent().remove(border)
+    for level in range(1, 7):
+        heading = doc.styles[f"Heading {level}"]
+        _set_style_font(heading, 14 if level == 1 else 12)
+        heading.font.bold = True
+        heading.paragraph_format.space_before = Pt(10 if level == 1 else 7)
+        heading.paragraph_format.space_after = Pt(4)
+        heading.paragraph_format.keep_with_next = True
+        heading.paragraph_format.keep_together = True
+    for name in ("List Bullet", "List Number"):
+        for suffix in ("", " 2", " 3"):
+            style = doc.styles[name + suffix]
+            _set_style_font(style, 10.5)
+            style.paragraph_format.space_after = Pt(4)
+    formula = doc.styles.add_style("Note Formula", WD_STYLE_TYPE.PARAGRAPH)
+    formula.base_style = normal
+    formula.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    formula.paragraph_format.keep_together = True
+    sources = doc.styles.add_style("Note Source", WD_STYLE_TYPE.PARAGRAPH)
+    sources.base_style = normal
+    _set_style_font(sources, 9.5)
+    sources.paragraph_format.space_after = Pt(2)
+    sources.paragraph_format.line_spacing = 1.12
+    sources.paragraph_format.keep_together = True
+    return doc
+
+
+def _clean_text(text):
+    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", " ", text)
+
+
+def _append_formula(paragraph, token):
+    delimiter = 2 if token.startswith("$$") else 1
+    formula = _clean_text(token[delimiter:-delimiter].strip())
+    equation = editable_math(formula)
+    if equation is not None:
+        paragraph._p.append(equation)
+        return
+    if math_to_image is not None:
+        try:
+            image = BytesIO()
+            math_to_image("$" + formula + "$", image, dpi=220, format="png")
+            image.seek(0)
+            drawing = paragraph.add_run().add_picture(image, height=Pt(16))
+            drawing._inline.docPr.set("descr", formula)
+            return
+        except (ValueError, RuntimeError):
+            pass
+    paragraph.add_run(token)
+
+
+def _append_inline(paragraph, text, targets, *, link_references=True, bold=False):
+    for token in INLINE_TEXT.split(_clean_text(text)):
+        if not token:
+            continue
+        reference = SOURCE_REFERENCE.fullmatch(token)
+        if token.startswith("$") and token.endswith("$") and len(token) > 2:
+            _append_formula(paragraph, token)
+        elif link_references and reference and reference[1] in targets:
+            link = _element("w:hyperlink", w_anchor=f"NoteSource_{reference[1]}")
+            run = _element("w:r")
+            props = _element("w:rPr")
+            props.append(_element("w:color", w_val="245A86"))
+            props.append(_element("w:u", w_val="single"))
+            run.append(props)
+            label = _element("w:t")
+            label.text = token
+            run.append(label)
+            link.append(run)
+            paragraph._p.append(link)
+        else:
+            strong = token.startswith("**") and token.endswith("**") and len(token) > 4
+            code = token.startswith("\x60") and token.endswith("\x60") and len(token) > 2
+            content = token[2:-2] if strong else token[1:-1] if code else token
+            run = paragraph.add_run(content)
+            if strong or bold:
+                run.bold = True
+
+
+def _note_lines(note_text):
+    # Newlines within display math belong to the same block.
+    tokens = re.split(r"(\$\$[\s\S]*?\$\$|\r\n|\n|\r)", note_text)
+    lines = [""]
+    for token in tokens:
+        if token in ("\r\n", "\n", "\r"):
+            lines.append("")
+        else:
+            lines[-1] += token
+    return lines
+
+
+def _table_row(line):
+    line = line.strip()
+    if not line.startswith("|") or not line.endswith("|"):
+        return []
+    parts = re.findall(r"(?:\\.|[^|\\])*\|", line[1:])
+    if "".join(parts) != line[1:]:
+        return []
+    return [re.sub(r"\\([\\|])", r"\1", part[:-1]).strip() for part in parts]
+
+
+def _read_table(lines, start):
+    first = _table_row(lines[start])
+    divider = _table_row(lines[start + 1]) if first and start + 1 < len(lines) else []
+    if not first or len(first) != len(divider) or not all(re.fullmatch(r":?-{3,}:?", cell) for cell in divider):
+        return [], start + 1
+    rows = [first]
+    end = start + 2
+    while end < len(lines):
+        row = _table_row(lines[end])
+        if len(row) != len(first):
+            break
+        rows.append(row)
+        end += 1
+    return rows, end
+
+
+def _add_table(doc, rows, targets):
+    table = doc.add_table(rows=0, cols=len(rows[0]))
+    table.style = "Table Grid"
+    table.alignment = WD_TABLE_ALIGNMENT.CENTER
+    borders = _element("w:tblBorders")
+    for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
+        borders.append(_element(f"w:{edge}", w_val="single", w_sz="4", w_color="D9D9D9"))
+    table._tbl.tblPr.append(borders)
+    for index, values in enumerate(rows):
+        row = table.add_row()
+        properties = row._tr.get_or_add_trPr()
+        properties.append(_element("w:cantSplit"))
+        if index == 0:
+            properties.append(_element("w:tblHeader"))
+        for cell, value in zip(row.cells, values):
+            cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
+            paragraph = cell.paragraphs[0]
+            paragraph.paragraph_format.space_after = Pt(2)
+            paragraph.paragraph_format.space_before = Pt(2)
+            if len(value) < 13:
+                paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            if index == 0:
+                cell._tc.get_or_add_tcPr().append(_element("w:shd", w_fill="EAF0F5"))
+            _append_inline(paragraph, value, targets, bold=index == 0)
+
+
+def _source_entries(lines):
+    entries = {}
+    in_sources = False
+    for index, line in enumerate(lines):
+        heading = HEADING.fullmatch(line)
+        if heading:
+            in_sources = heading[2].strip() in SOURCE_LIST_HEADINGS
+        if in_sources:
+            marker = SOURCE_REFERENCE.match(line.strip().removeprefix("- ").lstrip())
+            if marker and marker[1] not in entries.values():
+                entries[index] = marker[1]
+    return entries
+
 
 class WordGenerator:
     @staticmethod
-    def generate_note_docx(note_text: str, output_path: Union[str, io.BytesIO]):
-        """按编辑器中的正文顺序导出笔记。"""
-        doc = Document()
-        lines = [""]
-        # 按换行分段，但保留跨行的块公式，以便交给现有公式渲染器。
-        for segment in re.split(r"(\$\$[\s\S]*?\$\$|\r\n|\n|\r)", note_text):
-            if segment in ("\r\n", "\n", "\r"):
-                lines.append("")
-            else:
-                lines[-1] += segment
-
-        for line in lines:
-            heading = re.match(r"^(#{1,6})[ \t]+", line)
-            if heading:
-                paragraph = doc.add_heading("", level=len(heading.group(1)))
-                line = line[heading.end():]
-            elif line.startswith("- "):
-                paragraph = doc.add_paragraph(style="List Bullet")
-                line = line[2:]
-            else:
-                paragraph = doc.add_paragraph()
-            WordGenerator._append_text_with_formula_images(paragraph, line)
-
-        doc.save(output_path)
-
-    @staticmethod
-    def generate_colored_docx(summary_data: Dict[str, Any], output_path: Union[str, io.BytesIO]):
-        """生成带颜色的 Word 文档"""
-        doc = Document()
-        doc.add_heading('AI 笔记总结', 0)
-
-        # 添加总结
-        doc.add_heading('总结', level=1)
-        WordGenerator._add_rich_text_paragraph(doc, summary_data.get('summary', ''), text_color=None)
-
-        # 添加知识点提炼
-        doc.add_heading('知识点提炼', level=1)
-        knowledge_points = summary_data.get('knowledge_points', summary_data.get('outline', ''))
-        WordGenerator._add_outline(doc, knowledge_points)
-
-        # 添加重点（高亮）
-        doc.add_heading('重点', level=1)
-        highlights = summary_data.get('highlights', [])
-        for highlight in highlights:
-            WordGenerator._add_rich_text_paragraph(doc, highlight, text_color=WordGenerator._get_highlight_color(highlight))
-
-        # 添加易错点
-        doc.add_heading('易错点', level=1)
-        pitfalls = summary_data.get('pitfalls', [])
-        for pitfall in pitfalls:
-            WordGenerator._add_rich_text_paragraph(doc, pitfall, text_color=RGBColor(255, 215, 0))
-
-        warnings = summary_data.get("extraction_warnings")
-        if isinstance(warnings, list) and warnings:
-            doc.add_heading("资料提取提示", level=1)
-            for warning in warnings:
-                doc.add_paragraph(WordGenerator._sanitize_xml_text(warning), style="List Bullet")
-
-        doc.save(output_path)
-
-    @staticmethod
-    def _is_formula(text: str) -> bool:
-        if not isinstance(text, str):
-            return False
-        formula_patterns = [
-            r"\\[A-Za-z]+",  # LaTeX commands like \int, \sum, \prod, \lim, etc.
-            r"\b(arg|max|min|lim|prod|sum|log|ln|exp|sin|cos|tan|Pr|P)\b",  # common math operators and functions
-            r"[=<>±×÷√^∫∏∑ΠΣ∮∂∇∞≠≤≥≈≡∝∠⊥∥∩∪∈∉⊂⊃⊆⊇∪∩∅]",  # mathematical operators and symbols
-            r"\|",  # conditional probability and set notation
-            r"\d+\s*[=<>±×÷√^∫∏∑ΠΣ∮∂∇∞≠≤≥≈≡∝∠⊥∥∩∪∈∉⊂⊃⊆⊇∪∩∅]",
-            r"[=<>±×÷√^∫∏∑ΠΣ∮∂∇∞≠≤≥≈≡∝∠⊥∥∩∪∈∉⊂⊃⊆⊇∪∩∅]\s*\d+",
-            r"\$.*?\$",  # inline LaTeX
-            r"\\frac\{.*?\}\{.*?\}",  # fractions
-            r"\\sqrt\{.*?\}",  # square roots
-            r"\\int",  # integrals
-            r"\\sum",  # sums
-            r"\\prod",  # products
-            r"\\lim",  # limits
-            r"\\log|\\ln",  # logarithms
-            r"\\sin|\\cos|\\tan",  # trigonometric functions
-            r"\\pi|\\alpha|\\beta|\\gamma|\\delta|\\epsilon|\\theta|\\lambda|\\mu|\\nu|\\xi|\\rho|\\sigma|\\tau|\\phi|\\chi|\\psi|\\omega",  # constants and Greek letters
-            r"\barg\s*max\b",  # arg max
-            r"\bP\([^\)]*\|[^\)]*\)",  # conditional probability P(X|Y)
-            r"\bcount\([^\)]*\)",  # count function in formulas
-            r"\balpha\b|\bbeta\b|\bgamma\b|\blambda\b|\btheta\b"  # greek names in plain text
-        ]
-        for pattern in formula_patterns:
-            if re.search(pattern, text, re.IGNORECASE):
-                return True
-        return False
-
-    @staticmethod
-    def _get_highlight_color(text: str) -> RGBColor:
-        if WordGenerator._is_formula(text):
-            return RGBColor(0, 112, 192)  # 蓝色
-        if len(text.strip()) <= 8 or ' ' not in text.strip():
-            return RGBColor(255, 0, 0)  # 红色，重点词
-        return RGBColor(255, 165, 0)  # 橙色，重点语句
-
-    @staticmethod
-    def _add_rich_text_paragraph(doc: Document, text: str, text_color: RGBColor = None):
-        if not text:
-            return
-        paragraph = doc.add_paragraph()
-        WordGenerator._append_text_with_formula_images(paragraph, text, text_color=text_color)
-
-    @staticmethod
-    def _append_text_with_formula_images(paragraph, text: str, text_color: RGBColor = None):
-        segments = re.split(r"(\$\$[\s\S]*?\$\$|\$[^\$\n]+\$)", text)
-        for segment in segments:
-            if not segment:
-                continue
-            if WordGenerator._looks_like_formula(segment):
-                WordGenerator._append_formula_run(paragraph, segment)
-            else:
-                run = paragraph.add_run(WordGenerator._sanitize_xml_text(segment))
-                if text_color is not None:
-                    run.font.color.rgb = text_color
-
-    @staticmethod
-    def _looks_like_formula(text: str) -> bool:
-        if not isinstance(text, str):
-            return False
-        stripped = text.strip()
-        return (stripped.startswith("$$") and stripped.endswith("$$")) or (stripped.startswith("$") and stripped.endswith("$"))
-
-    @staticmethod
-    def _append_formula_run(paragraph, formula_text: str):
-        image_stream = WordGenerator._render_formula_image(formula_text)
-        if image_stream is not None:
-            run = paragraph.add_run()
-            run.add_picture(image_stream, height=Pt(16))
-            return
-        fallback = paragraph.add_run(WordGenerator._sanitize_xml_text(WordGenerator._strip_formula_delimiters(formula_text)))
-        fallback.font.color.rgb = RGBColor(0, 112, 192)
-
-    @staticmethod
-    def _extract_markdown_formulas(text: str) -> list:
-        if not isinstance(text, str):
-            return []
-        formulas = []
-        formulas += re.findall(r"\$\$[\s\S]*?\$\$", text)
-        formulas += re.findall(r"\$[^\$]+\$", text)
-        return [f.strip() for f in formulas if f.strip()]
-
-    @staticmethod
-    def _render_formula_image(formula_text: str):
-        if plt is None or not isinstance(formula_text, str):
-            return None
-
-        formula = WordGenerator._strip_formula_delimiters(formula_text)
-        if not formula:
-            return None
-
-        try:
-            fig = plt.figure(figsize=(0.01, 0.01))
-            fig.patch.set_alpha(0)
-            fig.text(0, 0, f"${formula}$", fontsize=18)
-            buffer = io.BytesIO()
-            fig.savefig(buffer, format='png', dpi=300, transparent=True, bbox_inches='tight', pad_inches=0.02)
-            plt.close(fig)
-            buffer.seek(0)
-            return buffer
-        except Exception:
-            try:
-                plt.close('all')
-            except Exception:
-                pass
-            return None
-
-    @staticmethod
-    def _strip_formula_delimiters(text: str) -> str:
-        if not isinstance(text, str):
-            return ""
-        stripped = text.strip()
-        if stripped.startswith("$$") and stripped.endswith("$$"):
-            return stripped[2:-2].strip()
-        if stripped.startswith("$") and stripped.endswith("$"):
-            return stripped[1:-1].strip()
-        if stripped.startswith("\\[") and stripped.endswith("\\]"):
-            return stripped[2:-2].strip()
-        return stripped
-
-    @staticmethod
-    def _sanitize_xml_text(text: str) -> str:
-        if not isinstance(text, str):
-            return ""
-        return re.sub(r"[\x00-\x08\x0B\x0C\x0E-\x1F]", " ", text)
-
-    @staticmethod
-    def _add_outline(doc: Document, outline: Any, prefix: list = None):
-        if prefix is None:
-            prefix = []
-
-        if isinstance(outline, str):
-            if outline.strip():
-                indent = '    ' * len(prefix)
-                paragraph = doc.add_paragraph()
-                if indent:
-                    paragraph.add_run(indent)
-                WordGenerator._append_text_with_formula_images(paragraph, outline.strip())
-        elif isinstance(outline, dict):
-            for index, (key, value) in enumerate(outline.items(), start=1):
-                current_prefix = prefix + [str(index)]
-                indent = '    ' * len(prefix)
-                paragraph = doc.add_paragraph()
-                if indent:
-                    paragraph.add_run(indent)
-                paragraph.add_run(f"{'.'.join(current_prefix)} {key}")
-                WordGenerator._add_outline(doc, value, current_prefix)
-        elif isinstance(outline, list):
-            for index, item in enumerate(outline, start=1):
-                current_prefix = prefix + [str(index)]
-                if isinstance(item, (dict, list)):
-                    WordGenerator._add_outline(doc, item, current_prefix)
-                else:
-                    indent = '    ' * len(prefix)
-                    paragraph = doc.add_paragraph()
-                    if indent:
-                        paragraph.add_run(indent)
-                    paragraph.add_run(f"{'.'.join(current_prefix)} ")
-                    WordGenerator._append_text_with_formula_images(paragraph, str(item))
+    def generate_note_docx(note_text, output_path):
+        doc = _new_document()
+        lines = _note_lines(note_text.strip())
+        first = HEADING.fullmatch(lines[0])
+        if first and first[1] == "#":
+            title = first[2]
+            lines = lines[1:]
         else:
-            paragraph = doc.add_paragraph()
-            WordGenerator._append_text_with_formula_images(paragraph, str(outline))
+            title = "学习笔记"
+        doc.core_properties.title = _clean_text(title)
+        doc.add_paragraph(_clean_text(title), "Title")
+        entries = _source_entries(lines)
+        targets = set(entries.values())
+        index = 0
+        in_code = False
+        while index < len(lines):
+            line = lines[index]
+            if line.lstrip().startswith("\x60\x60\x60"):
+                in_code = not in_code
+            elif in_code:
+                doc.add_paragraph(_clean_text(line))
+            elif line.strip():
+                rows, after = _read_table(lines, index)
+                if rows:
+                    _add_table(doc, rows, targets)
+                    index = after
+                    continue
+                heading = HEADING.fullmatch(line)
+                item = LIST_ITEM.fullmatch(line)
+                if heading:
+                    paragraph = doc.add_heading("", level=max(1, len(heading[1]) - 1))
+                    body = heading[2]
+                elif item:
+                    level = min(3, 1 + len(item[1].expandtabs(2)) // 2)
+                    style = "List Number" if item[2][0].isdigit() else "List Bullet"
+                    paragraph = doc.add_paragraph(style=f"{style} {level}" if level > 1 else style)
+                    body = item[3]
+                else:
+                    style = "Note Formula" if line.lstrip().startswith("$$") else None
+                    paragraph = doc.add_paragraph(style=style)
+                    body = line
+                anchor = entries.get(index)
+                if anchor:
+                    paragraph.style = doc.styles["Note Source"]
+                    next_is_source = index + 1 in entries
+                    paragraph.paragraph_format.keep_with_next = next_is_source and (
+                        len(entries) <= 4 or index + 2 not in entries
+                    )
+                    paragraph._p.append(_element("w:bookmarkStart", w_id=str(index + 1), w_name=f"NoteSource_{anchor}"))
+                _append_inline(paragraph, body, targets, link_references=not anchor)
+                if anchor:
+                    paragraph._p.append(_element("w:bookmarkEnd", w_id=str(index + 1)))
+            index += 1
+        doc.save(output_path)
+
+    @staticmethod
+    def generate_colored_docx(summary_data, output_path):
+        WordGenerator.generate_note_docx(format_note(summary_data), output_path)

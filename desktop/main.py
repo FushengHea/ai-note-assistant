@@ -908,10 +908,14 @@ class AINoteAssistant:
         excerpt.config(state=tk.DISABLED)
         excerpt.pack(fill=tk.BOTH, expand=True)
         page = source.get("page_number") if source["filename"].lower().endswith(".pdf") else None
-        ttk.Button(
-            window, text="打开原文件",
-            command=lambda: self._open_document(source["document_id"], page),
-        ).pack(anchor="e", padx=12, pady=8)
+        if source.get("document_id") is not None:
+            open_source = lambda: self._open_document(source["document_id"], page)
+        elif source.get("local_path"):
+            url = Path(source["local_path"]).resolve().as_uri()
+            open_source = lambda: webbrowser.open(url + (f"#page={page}" if page else ""))
+        else:
+            return
+        ttk.Button(window, text="打开原文件", command=open_source).pack(anchor="e", padx=12, pady=8)
 
     def _summarize_course_source(self):
         course = self._active_course()
@@ -953,7 +957,9 @@ class AINoteAssistant:
             messagebox.showinfo("课程笔记", "请先输入要保存的笔记内容。")
             return
         try:
-            title = f"{course['name']} · 课程笔记" if course else "文档笔记"
+            first_line = content.lstrip().splitlines()[0]
+            title = first_line[2:].strip()[:256] if first_line.startswith("# ") else ""
+            title = title or (f"{course['name']} · 课程笔记" if course else "文档笔记")
             self._save_note_payload(title, content)
             self.set_status("课程笔记已保存")
             messagebox.showinfo("保存成功", "课程笔记已保存到“笔记”。")
@@ -1556,7 +1562,7 @@ class AINoteAssistant:
             # 上传提取
             with open(file_path, "rb") as f:
                 files = {"file": (os.path.basename(file_path), f)}
-                response = requests.post(f"{api_base}/upload", files=files)
+                response = requests.post(f"{api_base}/upload", files=files, timeout=300)
                 if response.status_code >= 400:
                     try:
                         detail = response.json().get("detail", response.text)
@@ -1569,8 +1575,12 @@ class AINoteAssistant:
 
             # AI 总结
             summary_response = requests.post(
-                f"{api_base}/summarize",
-                json={"text": text, "provider_id": provider_id}, timeout=300,
+                f"{api_base}/summarize-document",
+                json={
+                    "filename": upload_data["filename"], "sections": upload_data["sections"],
+                    "tables": upload_data["tables"], "extraction_warnings": upload_data["extraction_warnings"],
+                    "provider_id": provider_id,
+                }, timeout=300,
             )
             if summary_response.status_code >= 400:
                 try:
@@ -1579,8 +1589,6 @@ class AINoteAssistant:
                     detail = summary_response.text
                 raise requests.exceptions.RequestException(f"总结失败: {detail}")
             summary_data = summary_response.json()
-            if upload_data.get("extraction_warnings"):
-                summary_data["extraction_warnings"] = upload_data["extraction_warnings"]
 
             # 自动保存笔记
             try:
@@ -1598,6 +1606,7 @@ class AINoteAssistant:
             self._process_result = {
                 "text": text,
                 "summary_data": summary_data,
+                "file_path": file_path,
             }
         except requests.exceptions.RequestException as exc:
             self._thread_error = str(exc)
@@ -1633,7 +1642,10 @@ class AINoteAssistant:
         if self._process_course_id == self._active_course_id:
             self.text_preview.delete("1.0", tk.END)
             self.text_preview.insert(tk.END, result["text"])
-        self._show_generated_draft(self._process_course_id, result["summary_data"])
+        data = result["summary_data"]
+        for source in data["citations"]:
+            source["local_path"] = result["file_path"]
+        self._show_generated_draft(self._process_course_id, data)
 
     # ── AI 提供商管理 ──────────────────────────────────
 
@@ -1697,6 +1709,9 @@ class AINoteAssistant:
     @classmethod
     def _format_note_section(cls, value, indent=""):
         if isinstance(value, dict):
+            title = value.get("section") or value.get("title") or value.get("章节")
+            if title and "points" in value:
+                return f"### {title}\n{cls._format_note_section(value['points'], indent)}"
             return "\n".join(
                 f"{indent}- {key}\n{cls._format_note_section(item, indent + '  ')}"
                 for key, item in value.items() if item
@@ -1712,6 +1727,8 @@ class AINoteAssistant:
         """把结构化摘要转换成可编辑的笔记正文。"""
         if not isinstance(summary_data, dict):
             return str(summary_data)
+        if summary_data.get("note_text"):
+            return summary_data["note_text"]
         sections = (
             ("资料提取提醒", summary_data.get("extraction_warnings")),
             ("总结", summary_data.get("summary")),

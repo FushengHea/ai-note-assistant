@@ -71,8 +71,12 @@ export const api = {
   },
   summarize: (text, providerId = null, signal = null) =>
     json('/api/summarize', { method: 'POST', body: { text, provider_id: providerId }, signal }),
+  summarizeDocument: (material, providerId, signal) =>
+    json('/api/summarize-document', { method: 'POST', body: { ...material, provider_id: providerId }, signal }),
   generateDocx: (summaryData, filename) =>
     request('/api/generate-docx', { method: 'POST', body: { summary_data: summaryData, filename } }),
+  exportNoteText: (noteText, filename) =>
+    request('/api/generate-docx', { method: 'POST', body: { note_text: noteText, filename } }),
 
   // AI 提供商
   listProviders: () => json('/api/providers', { timeout: 5000 }),

@@ -157,7 +157,7 @@ function renderNoteView(note) {
           <span title="${escapeHtml(fmtFullTime(note.updated_at))}">更新：${escapeHtml(fmtTime(note.updated_at))}</span>
           <div class="note-toolbar">
             <button type="button" class="btn ghost small" data-note-action="resummarize">🤖 AI 重新总结</button>
-            <button type="button" class="btn ghost small" data-note-action="export">📥 导出 Word</button>
+            <button type="button" class="btn ghost small" data-note-action="export" title="导出当前显示的总结或正文">📥 导出 Word</button>
             <button type="button" class="btn danger-ghost small" data-note-action="delete">🗑 删除</button>
           </div>
         </div>
@@ -392,14 +392,20 @@ async function exportWord() {
   const note = currentNote();
   if (!note) return;
   const parsed = parseSummary(note.summary);
-  if (!parsed.ok) {
-    toast('这篇笔记还没有 AI 总结，无法导出 Word', 'warn');
+  const exportSummary = activeTab === 'summary' && parsed.ok;
+  const title = els.titleInput?.value.trim() || note.title || '学习笔记';
+  const content = els.contentEditor?.value.trim() || '';
+  if (!exportSummary && !content) {
+    toast('笔记正文为空，无法导出 Word', 'warn');
     return;
   }
   try {
-    const resp = await api.generateDocx(parsed.data, `${note.title || 'summary'}.docx`);
+    const filename = `${title}.docx`;
+    const resp = exportSummary
+      ? await api.generateDocx({ title, ...parsed.data }, filename)
+      : await api.exportNoteText(content.startsWith('# ') ? content : `# ${title}\n\n${content}`, filename);
     const blob = await resp.blob();
-    downloadBlob(blob, `${note.title || 'summary'}.docx`);
+    downloadBlob(blob, filename);
     toast('Word 文档已生成', 'success');
   } catch (err) {
     toast(`导出失败：${err.message}`, 'error');

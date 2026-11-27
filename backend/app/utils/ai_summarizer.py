@@ -155,18 +155,22 @@ class AISummarizer:
             level += 1
 
         draft = drafts[0]
-        result = {}
+        result = {"title": draft["title"]}
+        used_points = set()
+        cited_ids = set()
         for field in COURSE_SUMMARY_FIELDS:
-            rows = [
-                row["text"] + " " + " ".join(f"[{source_id}]" for source_id in row["sources"])
-                for row in draft[field]
-            ]
+            rows = []
+            for row in draft[field]:
+                key = " ".join(row["text"].split()).rstrip("。！？!?")
+                if field != "summary" and key in used_points:
+                    continue
+                if field != "summary":
+                    used_points.add(key)
+                cited_ids.update(row["sources"])
+                rows.append(row["text"] + " " + " ".join(f"[{source_id}]" for source_id in row["sources"]))
             result[field] = "\n".join(rows) if field == "summary" else rows
         result["model_supplements"] = draft["model_supplements"]
-        result["citation_ids"] = {
-            source_id for field in COURSE_SUMMARY_FIELDS for row in draft[field]
-            for source_id in row["sources"]
-        }
+        result["citation_ids"] = cited_ids
         return result
 
     def _summarize_course_batch(
@@ -187,10 +191,13 @@ class AISummarizer:
         )
         prompt = f"""当前任务：{stage}
 {task}{length}
-输出 JSON 对象。summary、knowledge_points、highlights、pitfalls 都是数组。
+输出 JSON 对象。title 是简短具体的中文主题标题。summary、knowledge_points、highlights、pitfalls 都是数组。
 每条资料内容格式为 {{"text":"可独立理解的内容","sources":["S1"]}}。
 每条都必须引用实际支持该内容的来源，仅从眼前资料提供的编号中选择。
 text 中不写来源编号。资料没有明确支持的易错点时，pitfalls 留空。
+概览只交代学习主题，详细规则归入知识点。重点和易错点只在能补充不同信息时输出。
+尽量保留资料中的公式和适用条件，公式使用 LaTeX，独立公式使用 $$...$$。
+表格只概括结论，不重新编写数据行；程序会附上原表。
 {supplements}
 
 资料：
@@ -208,7 +215,8 @@ text 中不写来源编号。资料没有明确支持的易错点时，pitfalls 
         self, content: str | None, allowed: set[str], final: bool
     ) -> dict[str, Any]:
         data = self._decode_summary_json(content)
-        result = {}
+        title = data.get("title")
+        result = {"title": title.strip()[:100] if isinstance(title, str) else None}
         for field in COURSE_SUMMARY_FIELDS:
             rows = data.get(field, [])
             if not isinstance(rows, list) or (field in ("summary", "knowledge_points") and not rows):

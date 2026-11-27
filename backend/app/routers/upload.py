@@ -9,6 +9,8 @@ from app.utils.file_extractor import FileExtractor
 from app.utils.ai_summarizer import AISummarizer, SummaryGenerationError
 from app.utils.word_generator import WordGenerator
 from app.utils.config_manager import get_config_manager
+from app.schemas import CourseSummaryResponse
+from app.utils.note_markup import NoteSources, split_sections
 import os
 import tempfile
 import io
@@ -63,6 +65,14 @@ class SummarizeRequest(BaseModel):
     text: str
     provider_id: Optional[str] = None  # 不传则使用当前活跃的 AI
 
+
+class DocumentSummaryRequest(BaseModel):
+    filename: str
+    sections: list[tuple[int | None, str]]
+    tables: list[tuple[int | None, list[list[str]]]]
+    extraction_warnings: list[str]
+    provider_id: str | None = None
+
 class GenerateDocxRequest(BaseModel):
     summary_data: dict | None = None
     note_text: str | None = None
@@ -86,13 +96,13 @@ def _get_ext(filename: str) -> str:
     return filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
 
 
-def _extract_upload(content: bytes, extension: str, warnings: list[str]) -> str:
+def _extract_upload(content: bytes, extension: str, warnings: list[str]):
     file_path = None
     try:
         with tempfile.NamedTemporaryFile(dir=UPLOAD_DIR, suffix=f".{extension}", delete=False) as buffer:
             file_path = buffer.name
             buffer.write(content)
-        return FileExtractor.extract_text(file_path, warnings=warnings)
+        return FileExtractor.extract_sections(file_path, warnings=warnings), FileExtractor.extract_tables(file_path)
     finally:
         if file_path is not None:
             try:
@@ -129,15 +139,29 @@ async def upload_file(file: UploadFile = File(...)):
     try:
         if extension == "doc":
             # 旧版 DOC 依赖 Word COM，保留原有调用线程。
-            text = _extract_upload(content, extension, warnings)
+            sections, tables = _extract_upload(content, extension, warnings)
         else:
-            text = await asyncio.to_thread(_extract_upload, content, extension, warnings)
+            sections, tables = await asyncio.to_thread(_extract_upload, content, extension, warnings)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"文本提取失败: {str(e)}")
 
-    if not text or not text.strip():
+    if not sections:
         raise HTTPException(status_code=400, detail="文件内容为空，无法进行总结")
-    return {"filename": file.filename, "text": text, "extraction_warnings": warnings}
+    return {"filename": file.filename, "text": "\n\n".join(text for _, text in sections),
+            "extraction_warnings": warnings, "sections": sections, "tables": tables}
+
+
+@router.post("/summarize-document", response_model=CourseSummaryResponse)
+def summarize_document(request: DocumentSummaryRequest):
+    summarizer = get_summarizer()
+    sources = NoteSources()
+    sources.add_document(request.filename, split_sections(request.sections), request.tables)
+    try:
+        return sources.summarize(summarizer, request.provider_id, request.extraction_warnings, request.filename)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except SummaryGenerationError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 @router.post("/summarize")
 async def summarize_text(request: SummarizeRequest):

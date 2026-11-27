@@ -135,6 +135,12 @@ class Citation(BaseModel):
 
 class CourseCitation(Citation):
     id: str
+    document_id: int | None = None
+
+
+class NoteTable(BaseModel):
+    source_id: str
+    rows: list[list[str]]
 
 
 class CourseSummaryResponse(BaseModel):
@@ -147,6 +153,9 @@ class CourseSummaryResponse(BaseModel):
     model_supplements: list[str]
     citations: list[CourseCitation]
     extraction_warnings: list[str]
+    title: str
+    note_text: str
+    tables: list[NoteTable]
 
 
 class QuestionResponse(BaseModel):

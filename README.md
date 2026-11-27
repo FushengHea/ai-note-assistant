@@ -129,6 +129,7 @@ python main.py
 | `GET` | `/api/health` | 健康检查 |
 | `POST` | `/api/upload` | 上传文件，返回提取的文本 |
 | `POST` | `/api/summarize` | AI 总结文本 |
+| `POST` | `/api/summarize-document` | 使用上传文件的分页结果生成带来源的笔记 |
 | `POST` | `/api/generate-docx` | 生成 Word 文档并下载 |
 | `GET/POST/PUT/DELETE` | `/api/notes` | 笔记 CRUD |
 | `GET/POST/PUT/DELETE` | `/api/providers` | AI 提供商管理 |
@@ -149,6 +150,8 @@ python main.py
 知识库原文件保存在 `uploads/knowledge/`，提取文本和文件信息保存在 SQLite 中。删除知识库时会同步删除其文件。桌面端的“学科知识库”和“向 Agent 提问”标签页可直接使用这些功能。
 
 桌面端进入「我的课程」中的一门课程后，勾选资料，在「摘要与笔记」生成并编辑草稿。切换课程时，当前会话会保留各课程的草稿。「保存到笔记」和「导出 Word」都使用编辑器中的正文。笔记里的 `[S1]` 等编号可对照「引用来源」查看文件名、PDF 页码或 PPTX 幻灯片编号，双击来源可查看原文片段。AI 补充建议有独立小节。
+
+桌面端「选择 → 处理」本地文件和网页端「上传文档总结」也会保存来源。Word 导出按 A4 排版，支持标题、多级列表、可编辑表格和常见 LaTeX 公式。正文的来源编号可跳转到文末来源清单。已有笔记如需补回原文表格和来源，请从原课件重新生成。
 
 课程摘要首次使用旧版 PDF 或 PPTX 索引时，会尝试从原文件重新提取。PPTX 会提取原生表格，截图和 PDF 扫描页会在本机执行 OCR。Windows 上没有可用的 Tesseract 时，会尝试使用系统内置 OCR。识别失败时，界面会显示提取提醒。配置好 OCR 后，可在「我的课程 → 库内文件」选中文件并点击「重新索引」。
 
