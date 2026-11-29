@@ -226,6 +226,17 @@ function renderSummaryPanel(note) {
   const parsed = parseSummary(note.summary);
   if (parsed.ok) {
     els.panelSummary.innerHTML = `<div class="summary-body">${renderSummaryHtml(parsed.data)}</div>`;
+    if (parsed.data.note_text) {
+      const download = document.createElement('button');
+      download.type = 'button';
+      download.className = 'btn ghost small';
+      download.textContent = '下载 Markdown 笔记';
+      download.addEventListener('click', () => {
+        const title = els.titleInput.value.trim() || '学习笔记';
+        downloadBlob(new Blob([parsed.data.note_text], { type: 'text/markdown;charset=utf-8' }), `${title}.md`);
+      });
+      els.panelSummary.prepend(download);
+    }
   } else if (parsed.raw) {
     els.panelSummary.innerHTML = `<div class="summary-body md">${renderMarkdown(parsed.raw)}</div>`;
   } else {

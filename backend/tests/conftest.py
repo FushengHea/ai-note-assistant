@@ -11,6 +11,14 @@ import requests
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 
+@pytest.fixture(autouse=True)
+def isolated_oxr(monkeypatch):
+    """普通测试使用本地提取器，避免向开发者配置的真实服务发送测试文件。"""
+    monkeypatch.setenv("AI_NOTE_OXR_BASE_URL", "")
+    for field in ("AI_NOTE_OXR_API_KEY", "AI_NOTE_OXR_BASIC_USERNAME", "AI_NOTE_OXR_BASIC_PASSWORD"):
+        monkeypatch.delenv(field, raising=False)
+
+
 def _start_server():
     import uvicorn
     from app.main import app as fastapi_app

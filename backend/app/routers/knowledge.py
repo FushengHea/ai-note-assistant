@@ -22,6 +22,7 @@ from app.routers.upload import ALLOWED_EXTENSIONS, MAX_FILE_SIZE, get_summarizer
 from app.utils.ai_summarizer import SummaryGenerationError
 from app.utils.config_manager import get_config_manager
 from app.utils.file_extractor import FileExtractor
+from app.utils.document_parser import parse_document
 from app.utils.note_markup import NoteSources, split_sections
 
 try:
@@ -65,11 +66,11 @@ def _index_document(
         if only_if_stale and document.extraction_version >= EXTRACTION_VERSION:
             return
         warnings: list[str] = []
-        sections = FileExtractor.extract_sections(document.stored_path, warnings=warnings)
-        chunks = split_sections(sections)
+        parsed = parse_document(document.stored_path, warnings)
+        chunks = split_sections(parsed.sections)
         if not chunks:
             raise ValueError("未提取到可索引文本")
-        document.content = "\n\n".join(text for _, text in sections)
+        document.content = parsed.text
         document.chunks = [models.KnowledgeChunk(**chunk) for chunk in chunks]
         document.status = "ready"
         document.error = None

@@ -108,6 +108,7 @@ function renderStepExtracting(ctx) {
   api.upload(ctx.file)
     .then((data) => {
       ctx.text = data.text || '';
+      ctx.parser = data.parser;
       ctx.extractionWarnings = data.extraction_warnings || [];
       const { filename, sections, tables, extraction_warnings } = data;
       ctx.material = { filename, sections, tables, extraction_warnings };
@@ -126,7 +127,7 @@ function renderStepExtracted(ctx) {
     <div class="file-chip">
       <span class="fc-icon">📄</span>
       <span><div class="fc-name">${escapeHtml(ctx.file.name)}</div>
-      <div class="fc-size">共提取 ${ctx.text.length} 个字符</div></span>
+      <div class="fc-size">${ctx.parser === 'oxr' ? 'SoMark OXR · ' : ''}共提取 ${ctx.text.length} 个字符</div></span>
     </div>
     ${renderExtractionWarnings(ctx.extractionWarnings)}
     <div class="extract-preview" style="margin-top:12px;">${escapeHtml(ctx.text)}</div>

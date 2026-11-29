@@ -6,6 +6,7 @@ from fastapi import APIRouter, UploadFile, File, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, model_validator
 from app.utils.file_extractor import FileExtractor
+from app.utils.document_parser import OXRParseError, parse_document
 from app.utils.ai_summarizer import AISummarizer, SummaryGenerationError
 from app.utils.word_generator import WordGenerator
 from app.utils.config_manager import get_config_manager
@@ -102,7 +103,7 @@ def _extract_upload(content: bytes, extension: str, warnings: list[str]):
         with tempfile.NamedTemporaryFile(dir=UPLOAD_DIR, suffix=f".{extension}", delete=False) as buffer:
             file_path = buffer.name
             buffer.write(content)
-        return FileExtractor.extract_sections(file_path, warnings=warnings), FileExtractor.extract_tables(file_path)
+        return parse_document(file_path, warnings), FileExtractor.extract_tables(file_path)
     finally:
         if file_path is not None:
             try:
@@ -129,6 +130,8 @@ async def upload_file(file: UploadFile = File(...)):
 
     # 先读内容，同时检查大小
     content = await file.read()
+    if not content:
+        raise HTTPException(status_code=400, detail="文件为空，无法进行总结")
     if len(content) > MAX_FILE_SIZE:
         raise HTTPException(
             status_code=413,
@@ -139,16 +142,18 @@ async def upload_file(file: UploadFile = File(...)):
     try:
         if extension == "doc":
             # 旧版 DOC 依赖 Word COM，保留原有调用线程。
-            sections, tables = _extract_upload(content, extension, warnings)
+            document, tables = _extract_upload(content, extension, warnings)
         else:
-            sections, tables = await asyncio.to_thread(_extract_upload, content, extension, warnings)
+            document, tables = await asyncio.to_thread(_extract_upload, content, extension, warnings)
+    except OXRParseError as e:
+        raise HTTPException(status_code=502, detail=str(e)) from e
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"文本提取失败: {str(e)}")
 
-    if not sections:
+    if not document.sections:
         raise HTTPException(status_code=400, detail="文件内容为空，无法进行总结")
-    return {"filename": file.filename, "text": "\n\n".join(text for _, text in sections),
-            "extraction_warnings": warnings, "sections": sections, "tables": tables}
+    return {"filename": file.filename, "text": document.text, "parser": document.parser,
+            "extraction_warnings": warnings, "sections": document.sections, "tables": tables}
 
 
 @router.post("/summarize-document", response_model=CourseSummaryResponse)
