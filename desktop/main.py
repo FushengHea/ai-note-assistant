@@ -103,6 +103,7 @@ class AINoteAssistant:
         self._preview_photo = None
         self._search_results = []
         self._active_course_id = None
+        self._course_source_id = None
         self._course_conversation_id = None
         self._course_citations = []
         self._course_tool_buttons = {}
@@ -554,16 +555,22 @@ class AINoteAssistant:
         tk.Label(sources, text="勾选要用于摘要或问答的资料", bg="#f8fafc", fg="#64748b", font=("Microsoft YaHei UI", 8)).pack(anchor="w", padx=12, pady=(0, 8))
         self.course_sources = tk.Listbox(
             sources, selectmode=tk.MULTIPLE, exportselection=False, relief=tk.FLAT,
-            bg="#f8fafc", fg="#334155", selectbackground="#c7d2fe", activestyle="none",
+            bg="#f8fafc", fg="#334155", selectbackground="#c7d2fe", activestyle="underline",
         )
         self.course_sources.pack(fill=tk.BOTH, expand=True, padx=8, pady=(0, 8))
-        self.course_sources.bind("<ButtonRelease-1>", lambda _e: self._preview_course_source())
+        self.course_sources.bind("<ButtonRelease-1>", self._preview_course_source)
+        self.course_sources.bind("<Return>", lambda _e: self._preview_course_source())
         self.course_sources.bind("<<ListboxSelect>>", lambda _e: self._update_course_scope_label())
         self.course_sources.bind("<Double-1>", lambda _e: self._open_course_source())
         source_actions = tk.Frame(sources, bg="#f8fafc")
         source_actions.pack(fill=tk.X, padx=8, pady=(0, 8))
         ttk.Button(source_actions, text="全选", style="Ghost.TButton", command=self._select_all_course_sources).pack(side=tk.LEFT)
         ttk.Button(source_actions, text="打开", style="Ghost.TButton", command=self._open_course_source).pack(side=tk.RIGHT)
+        self.delete_course_source_button = ttk.Button(
+            sources, text="删除当前资料", style="Danger.TButton",
+            command=self._delete_course_source, state=tk.DISABLED,
+        )
+        self.delete_course_source_button.pack(fill=tk.X, padx=8, pady=(0, 8))
 
         middle = tk.Frame(body, bg="#ffffff", highlightthickness=1, highlightbackground="#e2e8f0")
         middle.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=10)
@@ -722,6 +729,7 @@ class AINoteAssistant:
         changed = self._active_course_id != course_id
         if changed:
             self._read_note_draft()
+            self._course_source_id = None
             self._course_conversation_id = None
             self._course_citations = []
             if hasattr(self, "course_sources_citations"):
@@ -746,28 +754,43 @@ class AINoteAssistant:
             return
         self._open_course(course["id"])
 
-    def _refresh_course_workspace(self):
+    def _refresh_course_workspace(self, *, selected_ids=None):
         if not hasattr(self, "course_sources"):
             return
         course = self._active_course()
         self.course_sources.delete(0, tk.END)
         if not course:
+            self._course_source_id = None
+            self.delete_course_source_button.state(["disabled"])
             self.course_title_var.set("课程工作区")
             self.course_description_var.set("从“我的课程”选择课程后开始学习")
             self._update_course_scope_label()
             return
         self.course_title_var.set(course["name"])
         self.course_description_var.set(course.get("description") or "集中学习资料、笔记、测验与问答")
-        for document in course.get("documents", []):
+        documents = course.get("documents", [])
+        source_index = None
+        for index, document in enumerate(documents):
             has_warning = document.get("extraction_warnings") or document.get("status") not in (None, "ready")
             state = "⚠" if has_warning else "●"
             self.course_sources.insert(tk.END, f"{state}  {document['filename']}")
-        self._select_all_course_sources()
-        if course.get("documents"):
-            self.course_sources.activate(0)
+            if selected_ids is None or document["id"] in selected_ids:
+                self.course_sources.selection_set(index)
+            if document["id"] == self._course_source_id:
+                source_index = index
+        self._update_course_scope_label()
+        if source_index is not None:
+            self.course_sources.activate(source_index)
+            self.delete_course_source_button.state(["!disabled"])
         else:
-            self.text_preview.delete("1.0", tk.END)
-            self.text_preview.insert("1.0", "这门课程还没有资料。点击右上角“添加资料”开始构建课程知识库。")
+            self.delete_course_source_button.state(["disabled"])
+            if documents:
+                self.course_sources.activate(0)
+            if self._course_source_id is not None or not documents:
+                message = "从左侧选择资料查看正文。" if documents else "这门课程还没有资料。点击右上角“添加资料”上传文件。"
+                self.text_preview.delete("1.0", tk.END)
+                self.text_preview.insert("1.0", message)
+            self._course_source_id = None
 
     def _select_all_course_sources(self):
         if not hasattr(self, "course_sources"):
@@ -798,10 +821,19 @@ class AINoteAssistant:
         selected = len(self.course_sources.curselection()) if hasattr(self, "course_sources") else 0
         self.course_scope_var.set(f"本次使用 {selected}/{total} 份资料")
 
-    def _preview_course_source(self):
+    def _preview_course_source(self, event=None):
+        if event is not None:
+            index = self.course_sources.nearest(event.y)
+            bounds = self.course_sources.bbox(index)
+            if not bounds or not bounds[1] <= event.y < bounds[1] + bounds[3]:
+                return
+            self.course_sources.activate(index)
         document = self._active_course_document()
         if not document:
             return
+        self._course_source_id = document["id"]
+        self.delete_course_source_button.state(["!disabled"])
+        self.text_preview.delete("1.0", tk.END)
         try:
             response = requests.get(
                 f"{self.api_base}/knowledge-documents/{document['id']}/content", timeout=12
@@ -813,17 +845,28 @@ class AINoteAssistant:
             warnings = data.get("extraction_warnings", [])
             if warnings:
                 content = "资料提取提醒\n" + "\n".join(warnings) + "\n\n" + content
-            self.text_preview.delete("1.0", tk.END)
             self.text_preview.insert("1.0", content)
             self._select_course_tool("source")
             self.set_status(f"正在查看：{document['filename']}")
         except Exception as exc:
+            self.text_preview.insert("1.0", "暂时无法预览这份资料。")
             self.set_status(f"资料预览失败：{exc}")
 
     def _open_course_source(self):
         document = self._active_course_document()
         if document:
             self._open_document(document["id"])
+
+    def _delete_course_source(self):
+        course = self._active_course()
+        if not course:
+            return
+        document = next(
+            (item for item in course.get("documents", []) if item["id"] == self._course_source_id),
+            None,
+        )
+        if document:
+            self._remove_knowledge_document(course, document)
 
     def _provider_id(self, selector=None):
         selector = selector or self.ai_selector
@@ -2111,17 +2154,43 @@ class AINoteAssistant:
         if not base or not document:
             messagebox.showwarning("提示", "请先选择一个知识文件")
             return
-        if not messagebox.askyesno("移除文件", f"确定移除「{document['filename']}」吗？"):
+        self._remove_knowledge_document(base, document)
+
+    def _remove_knowledge_document(self, course, document):
+        filename = document["filename"]
+        course_id = course["id"]
+        document_id = document["id"]
+        if not messagebox.askyesno(
+            "删除课程资料",
+            f"确定从「{course['name']}」删除「{filename}」？\n\n课程中的文件副本和索引会被移除。",
+            parent=self.root, default=messagebox.NO,
+        ):
             return
-        try:
-            resp = requests.delete(f"{self.api_base}/knowledge-documents/{document['id']}", timeout=8)
-            if resp.status_code >= 400:
-                raise requests.exceptions.RequestException(resp.text)
-            self._load_knowledge_bases()
-            self.kb_tree.selection_set(str(base["id"]))
+
+        def worker():
+            response = requests.delete(f"{self.api_base}/knowledge-documents/{document_id}", timeout=8)
+            if response.status_code >= 400 and response.status_code != 404:
+                raise requests.exceptions.RequestException(self._response_detail(response))
+
+        def success(_result):
+            active_course = self._active_course_id == course_id
+            selected_ids = set(self._selected_course_document_ids()) if active_course else set()
+            current = next((item for item in self._knowledge_data if item["id"] == course_id), None)
+            if current is not None:
+                current["documents"] = [item for item in current["documents"] if item["id"] != document_id]
+                course_key = str(course_id)
+                if self.kb_tree.exists(course_key):
+                    self.kb_tree.set(course_key, "文件数", len(current["documents"]))
             self._show_knowledge_files()
-        except Exception as exc:
-            messagebox.showerror("移除失败", str(exc))
+            if active_course:
+                self._refresh_course_workspace(selected_ids=selected_ids)
+            self.set_status(f"已删除资料「{filename}」")
+
+        def failure(error):
+            self.set_status(f"删除资料失败：{filename}")
+            messagebox.showerror("删除失败", error, parent=self.root)
+
+        self._start_background_task(f"正在删除资料「{filename}」…", worker, success, failure)
 
     def _export_backup(self):
         include_keys = messagebox.askyesnocancel(
